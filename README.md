@@ -76,6 +76,16 @@ If the server reports no usable position for commeo either, turn on **Estimate p
 
 With iveo, the Home Server does not notice when a hand-held transmitter is used. The calculated position is right again after the next full run.
 
+### Positions 1 and 2
+
+Once the travel times are known, Home Assistant remembers two positions of its own for each iveo cover:
+
+1. Move the cover to where you want it.
+2. Press **Save as position 1** on the device page.
+3. From now on, **Go to position 1** moves it there.
+
+These positions only exist in Home Assistant, not for hand-held transmitters. If nothing is saved in Home Assistant, the cover moves to the intermediate or ventilation position that is set in the motor. iveo does not report where it stops, so the position is unknown until the next full run.
+
 ## Options
 
 | Option | Effect |

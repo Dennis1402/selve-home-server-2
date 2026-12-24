@@ -76,6 +76,16 @@ Meldet der Server auch bei commeo keine brauchbare Position, schalte in den Opti
 
 Fahrten mit dem Handsender sieht der Home Server bei iveo nicht. Die berechnete Position stimmt dann erst nach der nächsten vollen Fahrt wieder.
 
+### Position 1 und 2
+
+Sobald die Laufzeiten bekannt sind, merkt sich Home Assistant bei iveo zwei eigene Positionen:
+
+1. Fahre den Rollladen an die gewünschte Stelle.
+2. Drücke auf der Geräteseite **Als Position 1 speichern**.
+3. **Position 1 anfahren** fährt ihn ab jetzt dorthin.
+
+Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Home Assistant nichts gespeichert, fährt der Rollladen die Zwischen- oder Lüftungsposition an, die im Motor eingestellt ist. Wo er dabei stehen bleibt, meldet iveo nicht. Die Position ist dann bis zur nächsten vollen Fahrt unbekannt.
+
 ## Optionen
 
 | Option | Wirkung |

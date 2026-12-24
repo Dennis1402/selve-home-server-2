@@ -75,6 +75,13 @@ class Motor(Protocol):
     def is_learning(self) -> bool:
         """Return True during a learning run."""
 
+    @property
+    def current_cover_position(self) -> int | None:
+        """Return the position, or None if it is unknown."""
+
+    async def async_set_cover_position(self, **kwargs: Any) -> None:
+        """Move to a position."""
+
     def async_group_moved(self, direction: int) -> None:
         """Track a movement that a group has started or stopped."""
 
@@ -349,6 +356,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Save travel times or an estimated position."""
         self._travel[key] = {**self._travel.get(key, {}), **values}
         self._store.async_delay_save(lambda: self._travel, 5)
+
+    def saved_position(self, key: str, slot: int) -> int | None:
+        """Return a position that the user has saved in Home Assistant."""
+        position = self._travel.get(key, {}).get(f"saved_position_{slot}")
+        return None if position is None else round(position)
+
+    @callback
+    def async_save_position(self, key: str, slot: int, position: int) -> None:
+        """Save a position in Home Assistant."""
+        self.async_store_travel(key, **{f"saved_position_{slot}": position})
 
     def needs_travel_times(self, device: SelveDevice) -> bool:
         """Return True for covers that do not report their position."""

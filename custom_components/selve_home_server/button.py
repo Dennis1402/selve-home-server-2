@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
@@ -17,6 +18,7 @@ from .const import (
     CMD_SAVE_POSITION_2,
     CMD_STEP_DOWN,
     CMD_STEP_UP,
+    DOMAIN,
 )
 from .coordinator import Motor, SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
@@ -32,6 +34,8 @@ class SelveButtonDescription(ButtonEntityDescription):
     command: str
     commeo_only: bool = False
     moves: bool = True
+    slot: int | None = None
+    """Number of the saved position that the button uses."""
 
 
 BUTTONS = (
@@ -39,11 +43,13 @@ BUTTONS = (
         key="go_position_1",
         translation_key="go_position_1",
         command=CMD_GO_POSITION_1,
+        slot=1,
     ),
     SelveButtonDescription(
         key="go_position_2",
         translation_key="go_position_2",
         command=CMD_GO_POSITION_2,
+        slot=2,
     ),
     SelveButtonDescription(
         key="save_position_1",
@@ -51,6 +57,7 @@ BUTTONS = (
         entity_category=EntityCategory.CONFIG,
         entity_registry_enabled_default=False,
         command=CMD_SAVE_POSITION_1,
+        slot=1,
         moves=False,
     ),
     SelveButtonDescription(
@@ -59,6 +66,7 @@ BUTTONS = (
         entity_category=EntityCategory.CONFIG,
         entity_registry_enabled_default=False,
         command=CMD_SAVE_POSITION_2,
+        slot=2,
         moves=False,
     ),
     SelveButtonDescription(
@@ -114,9 +122,13 @@ class SelveButton(SelveEntity, ButtonEntity):
         """Set up the button."""
         super().__init__(coordinator, device, description.key)
         self.entity_description = description
+        if description.slot and coordinator.needs_travel_times(device):
+            self._attr_entity_registry_enabled_default = True
 
     async def async_press(self) -> None:
-        """Send the command."""
+        """Send the command, or use a position saved in Home Assistant."""
+        if await self._async_use_own_position():
+            return
         device = self.device
         await self.coordinator.async_send_command(
             device, self.entity_description.command
@@ -124,6 +136,35 @@ class SelveButton(SelveEntity, ButtonEntity):
         if self.entity_description.moves and device.position is None:
             # Where the motor stops is only known to the motor
             self.coordinator.async_forget_position(device.key)
+
+    async def _async_use_own_position(self) -> bool:
+        """Save or approach a position without the help of the motor.
+
+        iveo motors confirm neither that they have saved a position nor where they
+        stop. With known travel times, Home Assistant can do both itself.
+        Return False if the motor has to do it.
+        """
+        slot = self.entity_description.slot
+        key = self.device_key
+        motor = self.coordinator.motors.get(key)
+        if (
+            slot is None
+            or motor is None
+            or self.device.position is not None
+            or not self.coordinator.travel_times(key).configured
+        ):
+            return False
+        if self.entity_description.moves:
+            if (saved := self.coordinator.saved_position(key, slot)) is None:
+                return False
+            await motor.async_set_cover_position(position=saved)
+            return True
+        if (position := motor.current_cover_position) is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="position_unknown"
+            )
+        self.coordinator.async_save_position(key, slot, position)
+        return True
 
 
 class SelveLearnButton(SelveEntity, ButtonEntity):
