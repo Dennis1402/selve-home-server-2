@@ -1,0 +1,110 @@
+# SELVE Home Server 2 für Home Assistant
+
+<img src="custom_components/selve_home_server/brand/icon.png" alt="Symbol der Integration" width="96">
+
+[English](README.md) | Deutsch
+
+Bindet den SELVE Home Server 2 lokal in Home Assistant ein, ohne Cloud und ohne MQTT. Grundlage ist die [API-Dokumentation von SELVE](https://www.selve.de/service-downloads/software/).
+
+> **Beta:** iveo läuft mit einem echten Home Server (Firmware 1.13.6). commeo ist bisher nur gegen eine Simulation nach der SELVE-Dokumentation getestet. Rückmeldungen sind willkommen.
+
+Dies ist ein privates Projekt und kein offizielles Produkt von SELVE.
+
+Benötigt Home Assistant 2026.8 oder neuer.
+
+## Installation
+
+### Über den Marketplace (ab Home Assistant 2026.11)
+
+[![In Home Assistant öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Dennis1402&repository=selve-home-server-2&category=integration)
+
+1. Klicke auf den Knopf und füge das Repository hinzu.
+2. Installiere **SELVE Home Server 2** und starte Home Assistant neu.
+
+Vor Home Assistant 2026.11 fügst du das Repository in HACS als benutzerdefiniertes Repository vom Typ „Integration“ hinzu.
+
+### Von Hand
+
+Kopiere den Ordner `custom_components/selve_home_server` nach `/config/custom_components/` und starte Home Assistant neu.
+
+### Einrichten
+
+1. Öffne **Einstellungen > Geräte & Dienste > Integration hinzufügen** und wähle **SELVE Home Server 2**.
+2. Wähle den gefundenen Server oder trage seine IP-Adresse ein. Das Passwort ist das Server-Passwort aus der App „SELVE Home“. Ohne Passwort bleibt das Feld leer.
+
+## Was automatisch erkannt wird
+
+| Gerät | In Home Assistant |
+| --- | --- |
+| commeo Rollladen, Faltladen, Fenster | Rollladen mit Position |
+| commeo Jalousie | Jalousie mit Position, Lamellen schrittweise |
+| commeo Markise | Markise, „offen“ heißt ausgefahren |
+| commeo Zwischenstecker | Steckdose |
+| commeo Schaltaktor (Licht, Heizung, Kühlung, Schalter) | Schalter |
+| commeo Sensor | Temperatur, Wind, Helligkeit, Sonne, Regen, Batterie; nur vorhandene Werte |
+| iveo Gerät | Rollladen ohne Rückmeldung, umstellbar auf Steckdose |
+| Gruppen | Eigene Rollläden oder Schalter |
+
+Bei commeo und Gruppen kommen die Namen aus dem Home Server. Neu eingelernte Geräte erscheinen von selbst. Umbenannte Geräte übernehmen den Namen nach dem Neuladen der Integration.
+
+Zu jedem commeo Antrieb gibt es Meldungen für Funkverbindung, Hindernis und Überlastung, Tasten für Position 1 und 2 und den Automatikbetrieb. Selten gebrauchte Entitäten sind zunächst deaktiviert.
+
+## iveo: Antrieb oder Steckdose
+
+Der Home Server verrät bei iveo nicht, was angeschlossen ist. Deshalb erscheint jedes iveo Gerät zunächst als Antrieb. Öffne bei einer Steckdose die Geräteseite und stelle unter **Konfiguration** den **Gerätetyp** auf „Steckdose oder Schalter“. Die Integration lädt danach kurz neu.
+
+Auch Namen liefert der Home Server bei iveo nicht. Benenne die Geräte über den Stift auf der Geräteseite um.
+
+## Rollläden ohne Positionsmeldung
+
+iveo Antriebe melden keine Position. Die Integration kann sie aus der Laufzeit berechnen und den Antrieb zur passenden Zeit stoppen. Dafür braucht sie bei jedem Rollladen **Laufzeit auf** und **Laufzeit zu**. Miss sie mit der Lernfahrt oder trage sie auf der Geräteseite ein. Danach erscheint der Positionsregler. Mit 0 schaltest du die Berechnung wieder ab.
+
+### Lernfahrt
+
+Damit misst du die Laufzeiten selbst. Du musst den Rollladen dabei sehen können.
+
+1. Fahre den Rollladen ganz zu.
+2. Drücke auf der Geräteseite unter **Konfiguration** auf **Lernfahrt starten**. Der Rollladen fährt auf.
+3. Drücke **Endlage erreicht**, sobald er oben ist. **Laufzeit auf** ist gespeichert.
+4. Wiederhole die Schritte 2 und 3. Jetzt fährt er zu, und **Laufzeit zu** wird gespeichert.
+
+Stopp oder jeder andere Fahrbefehl bricht die Lernfahrt ab, ohne etwas zu speichern. Eine vollautomatische Messung ist bei iveo nicht möglich, weil die Motoren nicht melden, wann sie angekommen sind.
+
+Stimmt die Position nicht, fahre den Rollladen einmal ganz auf oder zu.
+
+Meldet der Server auch bei commeo keine brauchbare Position, schalte in den Optionen **Position berechnen** ein.
+
+Fahrten mit dem Handsender sieht der Home Server bei iveo nicht. Die berechnete Position stimmt dann erst nach der nächsten vollen Fahrt wieder.
+
+## Optionen
+
+| Option | Wirkung |
+| --- | --- |
+| Abfrageintervall | 5 bis 300 Sekunden, Standard 15. Bei Bewegung wird alle 2 Sekunden abgefragt. |
+| Gruppen übernehmen | Zeigt SELVE-Gruppen als eigene Geräte. |
+| Position berechnen | Nur für commeo: nutzt die Laufzeit statt der gemeldeten Position. |
+| Position umkehren | Falls 0 % und 100 % vertauscht sind. |
+| Schaltzustand umkehren | Falls Steckdosen „an“ statt „aus“ zeigen. |
+
+## Bekannte Grenzen
+
+- Homematic-IP-Geräte am Home Server beschreibt die API nicht. Sie werden übersprungen.
+- Die API überträgt das Passwort unverschlüsselt im lokalen Netz. Das lässt sich in der Integration nicht ändern. Verwende ein eigenes Passwort dafür.
+- Netzwerksuche und Änderungsmeldungen per UDP (Ports 1901 und 1902) stehen nicht in der SELVE-Dokumentation. Klappen sie nicht, reichen IP-Adresse und Abfrage.
+
+## Fehlersuche
+
+- **Gerät fehlt oder ist falsch erkannt:** Lade unter **Geräte & Dienste > SELVE Home Server 2 > Diagnose herunterladen** die Diagnosedatei und hänge sie an eine [Fehlermeldung](https://github.com/Dennis1402/selve-home-server-2/issues). Sie enthält die Rohdaten aller Geräte. Passwort und Netzwerkdaten sind geschwärzt.
+- **Neue IP-Adresse:** Die Integration übernimmt sie, sobald Home Assistant sie per DHCP sieht. Sonst hilft **Neu konfigurieren**.
+
+## Entfernen
+
+Lösche den Eintrag unter **Geräte & Dienste**, dann den Ordner `custom_components/selve_home_server`, und starte Home Assistant neu.
+
+## Entwicklung
+
+`tests/test_models.py` prüft die Auswertung mit den Beispielen aus der SELVE-Dokumentation. Zum Ausführen muss Home Assistant in der Python-Umgebung installiert sein: `python -m pytest`.
+
+## Lizenz
+
+[MIT](LICENSE)

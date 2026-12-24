@@ -1,0 +1,48 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "emergency": { "default": "mdi:alarm-light-outline", "state": { "on": "mdi:alarm-light" } },
+      "frost_alarm": { "default": "mdi:snowflake", "state": { "on": "mdi:snowflake-alert" } },
+      "obstacle": { "default": "mdi:window-shutter", "state": { "on": "mdi:window-shutter-alert" } },
+      "overload": { "default": "mdi:engine-outline", "state": { "on": "mdi:engine-off-outline" } },
+      "rain_alarm": { "default": "mdi:weather-partly-cloudy", "state": { "on": "mdi:weather-pouring" } },
+      "wind_alarm": { "default": "mdi:weather-windy", "state": { "on": "mdi:weather-windy-variant" } },
+      "wind_threshold": { "default": "mdi:weather-windy", "state": { "on": "mdi:weather-windy-variant" } }
+    },
+    "button": {
+      "go_position_1": { "default": "mdi:numeric-1-box-outline" },
+      "go_position_2": { "default": "mdi:numeric-2-box-outline" },
+      "learn_finish": { "default": "mdi:flag-checkered" },
+      "learn_start": { "default": "mdi:timer-play-outline" },
+      "save_position_1": { "default": "mdi:content-save-outline" },
+      "save_position_2": { "default": "mdi:content-save-outline" },
+      "step_down": { "default": "mdi:chevron-down" },
+      "step_up": { "default": "mdi:chevron-up" }
+    },
+    "number": {
+      "closing_time": { "default": "mdi:arrow-down-bold" },
+      "opening_time": { "default": "mdi:arrow-up-bold" }
+    },
+    "select": {
+      "device_type": { "default": "mdi:window-shutter-cog", "state": { "switch": "mdi:power-socket-de" } }
+    },
+    "sensor": {
+      "light": {
+        "default": "mdi:theme-light-dark",
+        "state": {
+          "dark": "mdi:weather-night",
+          "normal": "mdi:weather-partly-cloudy",
+          "sunny": "mdi:weather-sunny",
+          "twilight": "mdi:weather-sunset"
+        }
+      },
+      "sun": { "default": "mdi:white-balance-sunny" }
+    },
+    "switch": {
+      "automatic": { "default": "mdi:hand-back-right-outline", "state": { "on": "mdi:refresh-auto" } },
+      "cooling": { "default": "mdi:snowflake" },
+      "heating": { "default": "mdi:radiator" },
+      "light": { "default": "mdi:lightbulb-outline", "state": { "on": "mdi:lightbulb" } }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+name: Bug report / Fehlermeldung
+description: Something does not work / Etwas funktioniert nicht
+labels: ["bug"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens, and what did you expect? / Was passiert, und was hast du erwartet?
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Radio system / Funksystem
+      options:
+        - iveo
+        - commeo
+        - iveo + commeo
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the integration and of Home Assistant / Version der Integration und von Home Assistant
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / Diagnosedatei
+      description: >-
+        Devices & services > SELVE Home Server 2 > Download diagnostics.
+        Password and network data are redacted. / Passwort und Netzwerkdaten sind geschwärzt.

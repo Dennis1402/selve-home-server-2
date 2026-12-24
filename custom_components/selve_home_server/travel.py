@@ -1,0 +1,105 @@
+"""Estimate the position of covers that do not report one.
+
+Positions use the Home Assistant convention: 0 is closed, 100 is open.
+This module has no dependency on Home Assistant, so it can be tested on its own.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+OPENING = 1
+CLOSING = -1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TravelTimes:
+    """Seconds a cover needs for the full way. 0 means not configured."""
+
+    opening: float = 0
+    closing: float = 0
+
+    @property
+    def configured(self) -> bool:
+        """Return True if both directions are known."""
+        return self.opening > 0 and self.closing > 0
+
+
+class TravelEstimator:
+    """Track a cover by the time it has been moving."""
+
+    def __init__(self, position: float | None = None) -> None:
+        """Start at a known position, or None if it is unknown."""
+        self._position = position
+        self._times = TravelTimes()
+        self._direction = 0
+        self._started = 0.0
+        self._target: float | None = None
+
+    @property
+    def direction(self) -> int:
+        """Return OPENING, CLOSING, or 0 while the cover stands still."""
+        return self._direction
+
+    def set_position(self, position: float | None) -> None:
+        """Set a position that is known from elsewhere."""
+        self._position = position
+        self._direction = 0
+
+    def start(
+        self,
+        direction: int,
+        times: TravelTimes,
+        now: float,
+        target: float | None = None,
+    ) -> float:
+        """Start moving and return the seconds until the target is reached.
+
+        Without a target, or with an unknown start, the cover runs to its end.
+        """
+        self.stop(now)
+        self._times = times
+        self._direction = direction
+        self._started = now
+        end = 100.0 if direction == OPENING else 0.0
+        self._target = end if target is None or self._position is None else target
+        return self.remaining(now)
+
+    def stop(self, now: float, tolerance: float = 0) -> None:
+        """Stop where the cover is now.
+
+        If the target would have been reached within the tolerance in seconds, the
+        cover is taken to have arrived.
+        """
+        if self._direction and self.remaining(now) <= tolerance:
+            self._position = self._target
+        else:
+            self._position = self.position(now)
+        self._direction = 0
+
+    def position(self, now: float) -> float | None:
+        """Return the position, or None as long as it is unknown."""
+        if not self._direction:
+            return self._position
+        if self.remaining(now) <= 0:
+            return self._target
+        if self._position is None:
+            return None
+        moved = (now - self._started) / self._full_time * 100
+        return min(100.0, max(0.0, self._position + self._direction * moved))
+
+    def remaining(self, now: float) -> float:
+        """Return the seconds until the current movement ends."""
+        if not self._direction:
+            return 0.0
+        if self._position is None or self._target is None:
+            duration = self._full_time
+        else:
+            duration = abs(self._target - self._position) / 100 * self._full_time
+        return max(0.0, self._started + duration - now)
+
+    @property
+    def _full_time(self) -> float:
+        if self._direction == OPENING:
+            return self._times.opening
+        return self._times.closing

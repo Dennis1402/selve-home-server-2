@@ -1,0 +1,359 @@
+"""Data update coordinator of the SELVE Home Server 2 integration."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import timedelta
+import logging
+from time import monotonic
+from typing import Any, Protocol
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_SCAN_INTERVAL
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .api import (
+    SelveAuthError,
+    SelveClient,
+    SelveConnectionError,
+    SelveError,
+    SelveResponseError,
+)
+from .const import (
+    CONF_IGNORE_POSITION,
+    CONF_IMPORT_GROUPS,
+    CONF_INVERT_SWITCH,
+    CONF_IVEO_SWITCHES,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    FAST_SCAN_INTERVAL,
+    FAST_SCAN_WINDOW,
+    GATEWAY_INFO_INTERVAL,
+)
+from .models import (
+    DeviceDetails,
+    DeviceKind,
+    GatewayInfo,
+    SelveDevice,
+    SelveSystem,
+    device_key,
+    parse_states,
+)
+from .travel import TravelEstimator, TravelTimes
+
+try:
+    from homeassistant.helpers.update_coordinator import UpdateFailedUnreachable
+except ImportError:  # Home Assistant before 2026.12
+    UpdateFailedUnreachable = UpdateFailed  # type: ignore[assignment, misc]
+
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
+_DETAIL_ATTEMPTS = 2
+
+type SelveConfigEntry = ConfigEntry[SelveCoordinator]
+
+
+@dataclass(frozen=True, slots=True)
+class SelveData:
+    """Everything the Home Server reported."""
+
+    info: GatewayInfo
+    devices: dict[str, SelveDevice]
+
+
+class Motor(Protocol):
+    """What the coordinator and other entities need from a cover."""
+
+    @property
+    def is_learning(self) -> bool:
+        """Return True during a learning run."""
+
+    def async_group_moved(self, direction: int) -> None:
+        """Track a movement that a group has started or stopped."""
+
+    def async_cancel_learning(self) -> None:
+        """End a learning run without a result."""
+
+    async def async_start_learning(self) -> None:
+        """Start a full run to measure its time."""
+
+    def async_finish_learning(self) -> None:
+        """Save the time, because the motor has reached its end."""
+
+
+def travel_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    """Return the storage for travel times and estimated positions."""
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}")
+
+
+class SelveCoordinator(DataUpdateCoordinator[SelveData]):
+    """Fetch all devices with one request and send commands."""
+
+    config_entry: SelveConfigEntry
+    hub_id: str
+
+    def __init__(
+        self, hass: HomeAssistant, entry: SelveConfigEntry, client: SelveClient
+    ) -> None:
+        """Set up the coordinator."""
+        self._scan_interval = timedelta(
+            seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        )
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=DOMAIN,
+            update_interval=self._scan_interval,
+            always_update=False,
+            request_refresh_debouncer=Debouncer(
+                hass, _LOGGER, cooldown=1.0, immediate=False
+            ),
+        )
+        self.client = client
+        self.raw_states: list[Any] = []
+        self._details: dict[str, DeviceDetails] = {}
+        self._unanswered: dict[str, int] = {}
+        self._fast_until = 0.0
+        self._info: GatewayInfo | None = None
+        self._info_expires = 0.0
+        self._store = travel_store(hass, entry.entry_id)
+        self._travel: dict[str, dict[str, float | None]] = {}
+        self._estimators: dict[str, TravelEstimator] = {}
+        self.motors: dict[str, Motor] = {}
+
+    async def _async_setup(self) -> None:
+        """Load what is needed once, before the first update."""
+        self._travel = await self._store.async_load() or {}
+
+    async def _async_update_data(self) -> SelveData:
+        """Fetch the state of all devices."""
+        try:
+            info = await self._async_get_info()
+            self.raw_states = await self.client.async_get_states()
+        except SelveAuthError as err:
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="invalid_auth"
+            ) from err
+        except SelveConnectionError as err:
+            raise UpdateFailedUnreachable(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        except SelveError as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        await self._async_load_details()
+        devices = self._parse()
+        moving = any(device.run_state for device in devices.values())
+        self.update_interval = (
+            min(FAST_SCAN_INTERVAL, self._scan_interval)
+            if moving or monotonic() < self._fast_until
+            else self._scan_interval
+        )
+        return SelveData(info, devices)
+
+    async def _async_get_info(self) -> GatewayInfo:
+        """Return the data of the gateway, which is fetched less often."""
+        if self._info is None or monotonic() >= self._info_expires:
+            try:
+                self._info = await self.client.async_get_info()
+            except SelveResponseError:
+                # Only the first answer is essential, because it identifies the server
+                if self._info is None:
+                    raise
+            self._info_expires = monotonic() + GATEWAY_INFO_INTERVAL
+        return self._info
+
+    def _parse(self) -> dict[str, SelveDevice]:
+        options = self.config_entry.options
+        devices = parse_states(
+            self.raw_states,
+            self._details,
+            frozenset(options.get(CONF_IVEO_SWITCHES, [])),
+        )
+        if not options.get(CONF_IMPORT_GROUPS, True):
+            devices = {k: d for k, d in devices.items() if not d.is_group}
+        if options.get(CONF_IGNORE_POSITION, False):
+            devices = {k: replace(d, position=None) for k, d in devices.items()}
+        if options.get(CONF_INVERT_SWITCH, False):
+            devices = {
+                k: replace(d, is_on=not d.is_on) if d.is_on is not None else d
+                for k, d in devices.items()
+            }
+        return devices
+
+    async def _async_load_details(self) -> None:
+        """Fetch the names of commeo devices that were not seen before.
+
+        If the server does not answer, the rest has to wait for the next update.
+        Otherwise a slow server would hold up the start for minutes.
+        """
+        for raw in self.raw_states:
+            if not isinstance(raw, Mapping) or raw.get("type") != SelveSystem.COMMEO:
+                continue
+            if (key := device_key(raw)) is None or key in self._details:
+                continue
+            details = DeviceDetails()
+            try:
+                details = await self.client.async_get_details(str(raw["adr"]))
+            except SelveError as err:
+                # The device works without a name, so this is no reason to fail
+                _LOGGER.debug("No configuration available for %s: %s", key, err)
+                if isinstance(err, SelveConnectionError):
+                    self._unanswered[key] = self._unanswered.get(key, 0) + 1
+                    if self._unanswered[key] < _DETAIL_ATTEMPTS:
+                        return
+            self._details[key] = details
+            if self._unanswered and details.name:
+                self._async_rename_device(key, details.name)
+
+    @callback
+    def _async_rename_device(self, key: str, name: str) -> None:
+        """Set a name that arrived after the device was created."""
+        registry = dr.async_get(self.hass)
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, f"{self.config_entry.unique_id}_{key}"),
+            self.config_entry.entry_id,
+        )
+        if device is not None:
+            registry.async_update_device(device.id, name=name)
+
+    @callback
+    def async_set_iveo_type(self, key: str, kind: DeviceKind) -> None:
+        """Save whether an iveo device is a motor or a switch, and reload."""
+        entry = self.config_entry
+        switches = set(entry.options.get(CONF_IVEO_SWITCHES, []))
+        if kind is DeviceKind.SWITCH:
+            switches.add(key)
+        else:
+            switches.discard(key)
+        self.hass.config_entries.async_update_entry(
+            entry, options={**entry.options, CONF_IVEO_SWITCHES: sorted(switches)}
+        )
+        self.hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    def members_of(self, group: SelveDevice) -> list[SelveDevice]:
+        """Return the known members of a group."""
+        return [
+            device
+            for device in self.data.devices.values()
+            if not device.is_group
+            and device.system is group.system
+            and device.kind is group.kind
+            and group.sid in device.group_sids
+        ]
+
+    async def async_send_command(
+        self,
+        device: SelveDevice,
+        command: str,
+        value: int | None = None,
+        **expected: Any,
+    ) -> None:
+        """Send a command, and show the expected state until the next update."""
+        try:
+            await self.client.async_send_command(device.sid, command, value)
+        except SelveAuthError as err:
+            self.config_entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="invalid_auth"
+            ) from err
+        except SelveConnectionError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        except SelveError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={"command": command, "error": str(err)},
+            ) from err
+
+        if expected:
+            targets = [device, *(self.members_of(device) if device.is_group else [])]
+            changed = {target.key: replace(target, **expected) for target in targets}
+            self.data = replace(self.data, devices={**self.data.devices, **changed})
+            self.async_update_listeners()
+        self._fast_until = monotonic() + FAST_SCAN_WINDOW
+        await self.async_request_refresh()
+
+    def travel_times(self, key: str) -> TravelTimes:
+        """Return the travel times that were measured or entered for a cover."""
+        stored = self._travel.get(key, {})
+        return TravelTimes(
+            opening=stored.get("opening") or 0, closing=stored.get("closing") or 0
+        )
+
+    def estimator(self, key: str) -> TravelEstimator:
+        """Return the position estimator of a cover."""
+        if key not in self._estimators:
+            position = self._travel.get(key, {}).get("position")
+            self._estimators[key] = TravelEstimator(position)
+        return self._estimators[key]
+
+    def has_estimate(self, key: str) -> bool:
+        """Return True if a position, known or unknown, was ever saved."""
+        return "position" in self._travel.get(key, {})
+
+    @callback
+    def async_register_motor(self, key: str, motor: Motor) -> CALLBACK_TYPE:
+        """Make a motor known, and return a function to remove it."""
+        self.motors[key] = motor
+
+        @callback
+        def remove() -> None:
+            self.motors.pop(key, None)
+
+        return remove
+
+    @callback
+    def async_group_moved(self, group: SelveDevice, direction: int) -> None:
+        """Tell the members of a group that it moves, or stops with direction 0."""
+        for member in self.members_of(group):
+            if (motor := self.motors.get(member.key)) is not None:
+                motor.async_group_moved(direction)
+
+    @callback
+    def async_discard_estimate(self, key: str) -> None:
+        """Drop an estimate that can no longer be continued without travel times."""
+        self.estimator(key).set_position(None)
+        self._travel[key].pop("position", None)
+        self._store.async_delay_save(lambda: self._travel, 5)
+
+    @callback
+    def async_forget_position(self, key: str) -> None:
+        """Mark an estimated position as unknown until the next full run."""
+        if (motor := self.motors.get(key)) is not None:
+            motor.async_cancel_learning()
+        self.estimator(key).set_position(None)
+        self.async_store_travel(key, position=None)
+        self.async_update_listeners()
+
+    @callback
+    def async_store_travel(self, key: str, **values: float | None) -> None:
+        """Save travel times or an estimated position."""
+        self._travel[key] = {**self._travel.get(key, {}), **values}
+        self._store.async_delay_save(lambda: self._travel, 5)
+
+    def needs_travel_times(self, device: SelveDevice) -> bool:
+        """Return True for covers that do not report their position."""
+        return (
+            device.kind is DeviceKind.COVER
+            and not device.is_group
+            and device.position is None
+        )

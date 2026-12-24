@@ -1,0 +1,585 @@
+"""Covers of the SELVE Home Server 2: shutters, blinds, awnings and their groups."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from time import monotonic
+from typing import Any
+
+from homeassistant.components.cover import (
+    CoverDeviceClass,
+    CoverEntity,
+    CoverEntityFeature,
+)
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
+
+from .const import (
+    CMD_DOWN,
+    CMD_MOVE_TO,
+    CMD_STEP_DOWN,
+    CMD_STEP_UP,
+    CMD_STOP,
+    CMD_UP,
+    CONF_INVERT_POSITION,
+    DOMAIN,
+    MAX_TRAVEL_TIME,
+    MIN_TRAVEL_TIME,
+)
+from .coordinator import SelveConfigEntry, SelveCoordinator
+from .entity import SelveEntity, async_add_devices
+from .models import (
+    ActuatorProfile,
+    DeviceKind,
+    RunState,
+    SelveDevice,
+)
+from .travel import CLOSING, OPENING
+
+PARALLEL_UPDATES = 1
+
+# The constant in homeassistant.components.cover is deprecated, and the enum that
+# replaces it does not exist in all supported versions
+ATTR_POSITION = "position"
+
+TICK = timedelta(seconds=1)
+# The reported state follows a command with a delay
+REPORT_GRACE = 10.0
+# A motor that stops this many seconds early has reached its target
+ARRIVAL_TOLERANCE = 3.0
+
+DEVICE_CLASSES = {
+    ActuatorProfile.BLIND_INSIDE: CoverDeviceClass.BLIND,
+    ActuatorProfile.BLIND_OUTSIDE: CoverDeviceClass.BLIND,
+    ActuatorProfile.AWNING_INSIDE: CoverDeviceClass.AWNING,
+    ActuatorProfile.AWNING_OUTSIDE: CoverDeviceClass.AWNING,
+    ActuatorProfile.AWNING_BUSINESS: CoverDeviceClass.AWNING,
+    ActuatorProfile.ROLLER_SHUTTER: CoverDeviceClass.SHUTTER,
+    ActuatorProfile.WINDOW: CoverDeviceClass.WINDOW,
+    ActuatorProfile.FOLDING_SHUTTER: CoverDeviceClass.SHUTTER,
+}
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: SelveConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up the covers."""
+
+    def create(
+        coordinator: SelveCoordinator, device: SelveDevice
+    ) -> Iterator[CoverEntity]:
+        if device.kind is not DeviceKind.COVER:
+            return
+        if device.is_group:
+            yield SelveCoverGroup(coordinator, device)
+        else:
+            yield SelveCover(coordinator, device)
+
+    async_add_devices(entry, async_add_entities, create)
+
+
+def device_class_of(device: SelveDevice) -> CoverDeviceClass:
+    """Return the device class for the profile of a motor."""
+    if device.profile in list(ActuatorProfile):
+        profile = ActuatorProfile(device.profile)
+        return DEVICE_CLASSES.get(profile, CoverDeviceClass.SHUTTER)
+    # Roller shutters are by far the most common use of SELVE motors
+    return CoverDeviceClass.SHUTTER
+
+
+class SelveBaseCover(SelveEntity, CoverEntity):
+    """Translate between the directions of SELVE and Home Assistant.
+
+    SELVE counts from 0 (up, retracted) to 100 (down, extended). In Home Assistant,
+    100 is open. An awning is open when it is extended, everything else when it
+    is up.
+    """
+
+    _attr_supported_features = (
+        CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE | CoverEntityFeature.STOP
+    )
+
+    @property
+    def _is_awning(self) -> bool:
+        return self.device.is_awning
+
+    def _convert(self, position: int) -> int:
+        """Convert a position between SELVE and Home Assistant, in both ways."""
+        inverted = self.coordinator.config_entry.options.get(
+            CONF_INVERT_POSITION, False
+        )
+        return position if self._is_awning != inverted else 100 - position
+
+    def _position_of(self, device: SelveDevice) -> int | None:
+        """Return the reported position of a device, or else the estimated one."""
+        if device.position is not None:
+            return self._convert(device.position)
+        estimate = self.coordinator.estimator(device.key).position(monotonic())
+        return None if estimate is None else round(estimate)
+
+    def _direction_of(self, device: SelveDevice) -> int:
+        """Return the reported direction of a device."""
+        if not device.run_state:
+            return 0
+        is_up = device.run_state is RunState.MOVING_UP
+        return OPENING if is_up != self._is_awning else CLOSING
+
+    def _movement(self, direction: int) -> tuple[str, RunState]:
+        """Return command and expected movement for a direction."""
+        if (direction == OPENING) != self._is_awning:
+            return CMD_UP, RunState.MOVING_UP
+        return CMD_DOWN, RunState.MOVING_DOWN
+
+
+class SelveCover(SelveBaseCover):
+    """A single motor."""
+
+    def __init__(self, coordinator: SelveCoordinator, device: SelveDevice) -> None:
+        """Set up the cover."""
+        super().__init__(coordinator, device)
+        self._attr_device_class = device_class_of(device)
+        self._attr_assumed_state = not device.has_feedback
+        self._estimator = coordinator.estimator(device.key)
+        self._cancel_tick: CALLBACK_TYPE | None = None
+        self._cancel_timed_stop: CALLBACK_TYPE | None = None
+        self._reported_direction = self._direction_of(device)
+        self._sent_direction = 0
+        self._last_reported = device.reported_closed
+        self._last_command = 0.0
+        self._learning_direction = 0
+        self._learning_started = 0.0
+        self._cancel_learning_timeout: CALLBACK_TYPE | None = None
+        self._assume_reported_position()
+
+    async def async_added_to_hass(self) -> None:
+        """Let groups and buttons reach this cover."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.async_register_motor(self.device_key, self)
+        )
+
+    @property
+    def supported_features(self) -> CoverEntityFeature:
+        """Return the features, which grow once travel times are configured."""
+        features = self._attr_supported_features
+        device = self.device
+        if (
+            device.has_feedback
+            or self.coordinator.travel_times(self.device_key).configured
+        ):
+            features |= CoverEntityFeature.SET_POSITION
+        if device.is_blind and device.has_feedback:
+            features |= CoverEntityFeature.OPEN_TILT | CoverEntityFeature.CLOSE_TILT
+        return features
+
+    @property
+    def current_cover_position(self) -> int | None:
+        """Return the reported position, or else the estimated one."""
+        return self._position_of(self.device)
+
+    @property
+    def is_closed(self) -> bool | None:
+        """Return True if the cover is closed."""
+        if (position := self.current_cover_position) is not None:
+            return position == 0
+        reported = self.device.reported_closed
+        return not reported if reported is not None and self._is_awning else reported
+
+    @property
+    def is_opening(self) -> bool:
+        """Return True while the cover opens."""
+        return self._direction == OPENING
+
+    @property
+    def is_closing(self) -> bool:
+        """Return True while the cover closes."""
+        return self._direction == CLOSING
+
+    @property
+    def _direction(self) -> int:
+        return (
+            self._learning_direction
+            or self._direction_of(self.device)
+            or self._estimator.direction
+        )
+
+    @property
+    def is_learning(self) -> bool:
+        """Return True during a learning run."""
+        return bool(self._learning_direction)
+
+    async def async_start_learning(self) -> None:
+        """Start a full run to the other end to measure its time."""
+        position = self.current_cover_position
+        if self.is_closed is None or position not in (None, 0, 100):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="learning_needs_end"
+            )
+        direction = OPENING if self.is_closed else CLOSING
+        self._abort_timed_stop()
+        self._sent_direction = direction
+        await self._async_send(self._movement(direction)[0])
+        self._learning_started = monotonic()
+        self._learning_direction = direction
+        # Until the end is reached, nobody knows where the cover is
+        self._forget_position()
+        self._cancel_learning_timeout = async_call_later(
+            self.hass, MAX_TRAVEL_TIME, self._async_learning_timed_out
+        )
+        self.coordinator.async_update_listeners()
+
+    @callback
+    def async_finish_learning(self) -> None:
+        """Save the time, because the motor has reached its end."""
+        direction = self._learning_direction
+        duration = round(monotonic() - self._learning_started, 1)
+        if not direction or duration < MIN_TRAVEL_TIME:
+            self.async_cancel_learning()
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="learning_too_short"
+            )
+        self._end_learning()
+        position = 100 if direction == OPENING else 0
+        self._estimator.set_position(position)
+        times = {"opening" if direction == OPENING else "closing": duration}
+        self.coordinator.async_store_travel(self.device_key, position=position, **times)
+        self.coordinator.async_update_listeners()
+
+    @callback
+    def async_cancel_learning(self) -> None:
+        """End a learning run without a result."""
+        if self._learning_direction:
+            self._end_learning()
+            self.coordinator.async_update_listeners()
+
+    async def _async_learning_timed_out(self, _now: datetime) -> None:
+        self._cancel_learning_timeout = None
+        self.async_cancel_learning()
+
+    @callback
+    def _end_learning(self) -> None:
+        self._learning_direction = 0
+        if self._cancel_learning_timeout is not None:
+            self._cancel_learning_timeout()
+            self._cancel_learning_timeout = None
+
+    @callback
+    def _forget_position(self) -> None:
+        self._estimator.set_position(None)
+        self.coordinator.async_store_travel(self.device_key, position=None)
+
+    async def async_open_cover(self, **kwargs: Any) -> None:
+        """Open the cover."""
+        await self._async_run(OPENING)
+
+    async def async_close_cover(self, **kwargs: Any) -> None:
+        """Close the cover."""
+        await self._async_run(CLOSING)
+
+    async def async_stop_cover(self, **kwargs: Any) -> None:
+        """Stop the cover."""
+        self._abort_timed_stop()
+        await self._async_send(CMD_STOP, run_state=RunState.STOPPED)
+        self._finish_estimate()
+
+    async def async_set_cover_position(self, **kwargs: Any) -> None:
+        """Move the cover to a position."""
+        target: int = kwargs[ATTR_POSITION]
+        current = self.current_cover_position
+        direction = 0
+        if current is not None and current != target:
+            direction = OPENING if target > current else CLOSING
+
+        if self.device.has_feedback:
+            self._abort_timed_stop()
+            self._sent_direction = direction
+            expected = {"run_state": self._movement(direction)[1]} if direction else {}
+            await self._async_send(CMD_MOVE_TO, self._convert(target), **expected)
+            if direction:
+                self._start_estimate(direction, target)
+            elif self.device.position is None:
+                self._estimator.set_position(target)
+                self._finish_estimate()
+            return
+
+        # iveo motors know no positions, so they are stopped at the right moment
+        if target in (0, 100):
+            await self._async_run(OPENING if target else CLOSING)
+        elif current is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="position_unknown"
+            )
+        elif direction:
+            await self._async_run(direction, target)
+
+    async def async_open_cover_tilt(self, **kwargs: Any) -> None:
+        """Turn the slats one step up."""
+        await self._async_send(CMD_STEP_UP)
+
+    async def async_close_cover_tilt(self, **kwargs: Any) -> None:
+        """Turn the slats one step down."""
+        await self._async_send(CMD_STEP_DOWN)
+
+    async def _async_run(self, direction: int, target: int | None = None) -> None:
+        """Move to the end, or stop at the target after the calculated time."""
+        self._abort_timed_stop()
+        self._sent_direction = direction
+        command, run_state = self._movement(direction)
+        await self._async_send(command, run_state=run_state)
+        duration = self._start_estimate(direction, target)
+        if target is not None:
+            self._cancel_timed_stop = async_call_later(
+                self.hass, duration, self._async_timed_stop
+            )
+
+    async def _async_send(
+        self, command: str, value: int | None = None, **expected: Any
+    ) -> None:
+        self._last_command = monotonic()
+        device = self.device
+        if device.position is None:
+            # The movement comes from the estimate, not from the server
+            expected = {}
+        await self.coordinator.async_send_command(device, command, value, **expected)
+
+    async def _async_timed_stop(self, _now: datetime) -> None:
+        """Stop an iveo motor at its target."""
+        self._cancel_timed_stop = None
+        try:
+            await self._async_send(CMD_STOP)
+        except HomeAssistantError:
+            # The motor runs on to its end now
+            self._estimator.set_position(None)
+            raise
+        finally:
+            self._finish_estimate()
+
+    @callback
+    def _start_estimate(self, direction: int, target: int | None = None) -> float:
+        """Track the movement if the position is not reported."""
+        times = self.coordinator.travel_times(self.device_key)
+        if self.device.position is not None or not times.configured:
+            return 0.0
+        duration = self._estimator.start(direction, times, monotonic(), target)
+        if self._cancel_tick is None:
+            self._cancel_tick = async_track_time_interval(self.hass, self._tick, TICK)
+        self.async_write_ha_state()
+        return duration
+
+    @callback
+    def _tick(self, _now: datetime) -> None:
+        """Show the progress of a movement."""
+        if self._estimator.remaining(monotonic()) > 0:
+            self.async_write_ha_state()
+        elif self._cancel_timed_stop is None:
+            self._finish_estimate()
+
+    @callback
+    def _finish_estimate(self, tolerance: float = 0) -> None:
+        """End the movement and keep the position that was reached."""
+        if self._cancel_tick is not None:
+            self._cancel_tick()
+            self._cancel_tick = None
+        self._estimator.stop(monotonic(), tolerance)
+        if (
+            self.device.position is None
+            and self.coordinator.travel_times(self.device_key).configured
+        ):
+            self.coordinator.async_store_travel(
+                self.device_key, position=self._estimator.position(monotonic())
+            )
+        self.async_write_ha_state()
+        if self.device.group_sids:
+            # The state of a group follows from its members
+            self.coordinator.async_update_listeners()
+
+    @callback
+    def _assume_reported_position(self) -> None:
+        """Start with the end position that the server knows."""
+        device = self.device
+        has_estimate = self.coordinator.has_estimate(device.key)
+        if not self.coordinator.travel_times(device.key).configured:
+            if has_estimate:
+                self.coordinator.async_discard_estimate(device.key)
+        elif device.reported_closed is not None and not has_estimate:
+            position = 0 if device.reported_closed != self._is_awning else 100
+            self._estimator.set_position(position)
+            self.coordinator.async_store_travel(device.key, position=position)
+
+    @callback
+    def async_group_moved(self, direction: int) -> None:
+        """Track a movement that a group has started or stopped."""
+        self._abort_timed_stop()
+        self._last_command = monotonic()
+        self._sent_direction = direction
+        if not direction:
+            self._finish_estimate()
+        elif not self._start_estimate(direction):
+            self.async_write_ha_state()
+
+    @callback
+    def _abort_timed_stop(self) -> None:
+        """Give up what was planned, because there is a new command."""
+        if self._cancel_timed_stop is not None:
+            self._cancel_timed_stop()
+            self._cancel_timed_stop = None
+        self.async_cancel_learning()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Follow movements that were started elsewhere."""
+        device = self.device
+        if device.position is None:
+            self._assume_reported_position()
+            if device.has_feedback:
+                self._follow_run_state(device)
+            else:
+                self._follow_reported_state(device)
+        super()._handle_coordinator_update()
+
+    @callback
+    def _follow_run_state(self, device: SelveDevice) -> None:
+        """React when a motor reports that it starts or stops."""
+        direction = self._direction_of(device)
+        previous, self._reported_direction = self._reported_direction, direction
+        if direction == previous:
+            return
+        if not direction:
+            self._finish_estimate(ARRIVAL_TOLERANCE)
+            return
+        is_own = (
+            direction == self._sent_direction
+            and monotonic() - self._last_command < REPORT_GRACE
+        )
+        # One command causes one movement, so the next one comes from elsewhere
+        self._sent_direction = 0
+        if self._estimator.direction != direction and not is_own:
+            self._start_estimate(direction)
+
+    @callback
+    def _follow_reported_state(self, device: SelveDevice) -> None:
+        reported, last = device.reported_closed, self._last_reported
+        self._last_reported = reported
+        if (
+            reported is None
+            or reported == last
+            or self._estimator.direction
+            or self._learning_direction
+            or monotonic() - self._last_command < REPORT_GRACE
+            or not self.coordinator.travel_times(self.device_key).configured
+        ):
+            return
+        self._estimator.set_position(0 if reported != self._is_awning else 100)
+        self._finish_estimate()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel timers."""
+        if self._cancel_timed_stop is not None:
+            # Nobody will stop the motor anymore, so its position is unknown
+            self._abort_timed_stop()
+            self._forget_position()
+        self._end_learning()
+        if self._cancel_tick is not None:
+            self._cancel_tick()
+            self._cancel_tick = None
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Keep running when the entity is renamed (Home Assistant 2026.11)."""
+        super().async_entity_id_changed(old_entity_id)
+
+
+class SelveCoverGroup(SelveBaseCover):
+    """A group of motors, which all move with a single command."""
+
+    def __init__(self, coordinator: SelveCoordinator, device: SelveDevice) -> None:
+        """Set up the group."""
+        super().__init__(coordinator, device)
+        classes = {device_class_of(member) for member in self._members}
+        if len(classes) == 1:
+            self._attr_device_class = classes.pop()
+        self._attr_assumed_state = not device.has_feedback
+        if device.has_feedback:
+            self._attr_supported_features |= CoverEntityFeature.SET_POSITION
+
+    @property
+    def _members(self) -> list[SelveDevice]:
+        return self.coordinator.members_of(self.device)
+
+    @property
+    def _is_awning(self) -> bool:
+        members = self._members
+        return bool(members) and all(member.is_awning for member in members)
+
+    @property
+    def current_cover_position(self) -> int | None:
+        """Return the average position of the members."""
+        positions = [self._position_of(member) for member in self._members]
+        known = [position for position in positions if position is not None]
+        if not known or len(known) != len(positions):
+            return None
+        return round(sum(known) / len(known))
+
+    @property
+    def is_closed(self) -> bool | None:
+        """Return True if all members are closed."""
+        states = [self._is_member_closed(member) for member in self._members]
+        if False in states:
+            return False
+        return None if not states or None in states else True
+
+    @property
+    def is_opening(self) -> bool:
+        """Return True while a member opens."""
+        return OPENING in self._directions
+
+    @property
+    def is_closing(self) -> bool:
+        """Return True while a member closes."""
+        return CLOSING in self._directions
+
+    @property
+    def _directions(self) -> set[int]:
+        return {
+            self._direction_of(member)
+            or self.coordinator.estimator(member.key).direction
+            for member in self._members
+        }
+
+    def _is_member_closed(self, member: SelveDevice) -> bool | None:
+        if (position := self._position_of(member)) is not None:
+            return position == 0
+        if member.reported_closed is None:
+            return None
+        return member.reported_closed != self._is_awning
+
+    async def async_open_cover(self, **kwargs: Any) -> None:
+        """Open all members."""
+        await self._async_run(OPENING)
+
+    async def async_close_cover(self, **kwargs: Any) -> None:
+        """Close all members."""
+        await self._async_run(CLOSING)
+
+    async def async_stop_cover(self, **kwargs: Any) -> None:
+        """Stop all members."""
+        await self.coordinator.async_send_command(self.device, CMD_STOP)
+        self.coordinator.async_group_moved(self.device, 0)
+
+    async def async_set_cover_position(self, **kwargs: Any) -> None:
+        """Move all members to a position."""
+        await self.coordinator.async_send_command(
+            self.device, CMD_MOVE_TO, self._convert(kwargs[ATTR_POSITION])
+        )
+
+    async def _async_run(self, direction: int) -> None:
+        command, _ = self._movement(direction)
+        await self.coordinator.async_send_command(self.device, command)
+        self.coordinator.async_group_moved(self.device, direction)
+        self.async_write_ha_state()

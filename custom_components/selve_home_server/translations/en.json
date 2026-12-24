@@ -1,0 +1,207 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect the Home Server",
+        "description": "Home Assistant searched the network for a SELVE Home Server 2. If yours is not in the list, enter its IP address.",
+        "data": {
+          "host": "Address",
+          "password": "Password"
+        },
+        "data_description": {
+          "host": "IP address or host name of the Home Server",
+          "password": "The server password from the SELVE Home app. Leave it empty if none is set."
+        }
+      },
+      "discovery_confirm": {
+        "title": "Home Server found",
+        "description": "Do you want to add the SELVE Home Server 2 at {host}?",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "The server password from the SELVE Home app. Leave it empty if none is set."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Password needed",
+        "description": "The Home Server at {host} rejects the saved password.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "The current server password from the SELVE Home app"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the connection",
+        "description": "Your devices, entities and automations stay as they are.",
+        "data": {
+          "host": "Address",
+          "password": "Password"
+        },
+        "data_description": {
+          "host": "IP address or host name of the Home Server",
+          "password": "Leave it empty to keep the saved password."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "The Home Server cannot be reached at this address.",
+      "invalid_auth": "The Home Server rejects the password.",
+      "unexpected_answer": "The device answered, but not as expected: {error}. Check address and password.",
+      "unknown": "Unexpected error. The log has the details."
+    },
+    "abort": {
+      "already_configured": "This Home Server is already set up.",
+      "already_in_progress": "The setup of this Home Server is already running.",
+      "reauth_successful": "The password was saved.",
+      "reconfigure_successful": "The connection was changed.",
+      "wrong_device": "A different Home Server answers at this address."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "data": {
+          "scan_interval": "Update interval",
+          "import_groups": "Import groups",
+          "invert_position": "Invert position",
+          "invert_switch": "Invert switch state",
+          "ignore_position": "Estimate positions"
+        },
+        "data_description": {
+          "scan_interval": "While something moves, the state is fetched every 2 seconds.",
+          "import_groups": "Show the groups from the SELVE app as covers and switches of their own.",
+          "invert_position": "Turn this on if 0% and 100% are the wrong way round.",
+          "invert_switch": "Turn this on if commeo plugs show \"on\" while they are off.",
+          "ignore_position": "For commeo devices: turn this on if the Home Server reports no position or always the same one. Afterwards, enter the opening and closing time of each cover. iveo devices do not need this."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "emergency": {
+        "name": "Emergency alarm"
+      },
+      "frost_alarm": {
+        "name": "Frost alarm"
+      },
+      "obstacle": {
+        "name": "Obstacle"
+      },
+      "overload": {
+        "name": "Overload"
+      },
+      "rain": {
+        "name": "Rain"
+      },
+      "rain_alarm": {
+        "name": "Rain alarm"
+      },
+      "sensor_lost": {
+        "name": "Sensor connection lost"
+      },
+      "wind_alarm": {
+        "name": "Wind alarm"
+      },
+      "wind_threshold": {
+        "name": "Wind above threshold"
+      }
+    },
+    "button": {
+      "go_position_1": {
+        "name": "Go to position 1"
+      },
+      "go_position_2": {
+        "name": "Go to position 2"
+      },
+      "learn_finish": {
+        "name": "End reached"
+      },
+      "learn_start": {
+        "name": "Start learning run"
+      },
+      "save_position_1": {
+        "name": "Save as position 1"
+      },
+      "save_position_2": {
+        "name": "Save as position 2"
+      },
+      "step_down": {
+        "name": "Step down"
+      },
+      "step_up": {
+        "name": "Step up"
+      }
+    },
+    "number": {
+      "closing_time": {
+        "name": "Closing time"
+      },
+      "opening_time": {
+        "name": "Opening time"
+      }
+    },
+    "select": {
+      "device_type": {
+        "name": "Device type",
+        "state": {
+          "cover": "Motor",
+          "switch": "Plug or switch"
+        }
+      }
+    },
+    "sensor": {
+      "light": {
+        "name": "Brightness level",
+        "state": {
+          "dark": "Dark",
+          "twilight": "Twilight",
+          "normal": "Normal",
+          "sunny": "Sunny"
+        }
+      },
+      "rssi": {
+        "name": "Wi-Fi signal"
+      },
+      "started": {
+        "name": "Last restart"
+      },
+      "sun": {
+        "name": "Sun intensity {number}"
+      }
+    },
+    "switch": {
+      "automatic": {
+        "name": "Automatic mode"
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "The Home Server cannot be reached ({error})."
+    },
+    "command_failed": {
+      "message": "The Home Server did not accept the command {command}: {error}"
+    },
+    "invalid_auth": {
+      "message": "The Home Server rejects the password."
+    },
+    "learning_needs_end": {
+      "message": "Open or close the cover completely before you start a learning run."
+    },
+    "learning_too_short": {
+      "message": "The learning run was too short or not active. Nothing was saved."
+    },
+    "position_unknown": {
+      "message": "The position is not known yet. Open or close the cover completely once."
+    },
+    "update_failed": {
+      "message": "The Home Server sent an unexpected answer: {error}"
+    }
+  }
+}

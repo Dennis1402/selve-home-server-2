@@ -1,0 +1,19 @@
+{
+  "domain": "selve_home_server",
+  "name": "SELVE Home Server 2",
+  "categories": ["blinds_curtains", "plugs_switches"],
+  "codeowners": ["@Dennis1402"],
+  "config_flow": true,
+  "connectivity": ["network"],
+  "dependencies": ["network"],
+  "dhcp": [
+    { "registered_devices": true },
+    { "hostname": "selve*" }
+  ],
+  "documentation": "https://github.com/Dennis1402/selve-home-server-2",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/Dennis1402/selve-home-server-2/issues",
+  "requirements": [],
+  "version": "1.2.1"
+}

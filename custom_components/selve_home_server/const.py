@@ -1,0 +1,45 @@
+"""Constants of the SELVE Home Server 2 integration."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Final
+
+DOMAIN: Final = "selve_home_server"
+MANUFACTURER: Final = "SELVE"
+MODEL: Final = "Home Server 2"
+
+CONF_IGNORE_POSITION: Final = "ignore_position"
+CONF_IMPORT_GROUPS: Final = "import_groups"
+CONF_INVERT_POSITION: Final = "invert_position"
+CONF_INVERT_SWITCH: Final = "invert_switch"
+CONF_IVEO_SWITCHES: Final = "iveo_switches"
+
+DEFAULT_SCAN_INTERVAL: Final = 15
+MIN_SCAN_INTERVAL: Final = 5
+MAX_SCAN_INTERVAL: Final = 300
+
+# Used while something moves and shortly after a command
+FAST_SCAN_INTERVAL: Final = timedelta(seconds=2)
+FAST_SCAN_WINDOW: Final = 10.0
+GATEWAY_INFO_INTERVAL: Final = 300.0
+
+# Seconds. Anything outside is no travel time of a real motor.
+MIN_TRAVEL_TIME: Final = 3
+MAX_TRAVEL_TIME: Final = 300
+
+# Commands of the API, in the exact spelling of the documentation
+CMD_UP: Final = "moveUp"
+CMD_DOWN: Final = "moveDown"
+CMD_STOP: Final = "stop"
+CMD_MOVE_TO: Final = "moveTo"
+CMD_STEP_UP: Final = "stepUp"
+CMD_STEP_DOWN: Final = "stepDown"
+CMD_GO_POSITION_1: Final = "movetoP1"
+CMD_GO_POSITION_2: Final = "movetoP2"
+CMD_SAVE_POSITION_1: Final = "saveP1"
+CMD_SAVE_POSITION_2: Final = "saveP2"
+CMD_AUTOMATIC: Final = "auto"
+CMD_MANUAL: Final = "manu"
+CMD_ON: Final = "on"
+CMD_OFF: Final = "off"

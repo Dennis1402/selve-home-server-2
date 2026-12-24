@@ -1,0 +1,207 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Home Server verbinden",
+        "description": "Home Assistant hat im Netzwerk nach einem SELVE Home Server 2 gesucht. Steht deiner nicht in der Liste, trage seine IP-Adresse ein.",
+        "data": {
+          "host": "Adresse",
+          "password": "Passwort"
+        },
+        "data_description": {
+          "host": "IP-Adresse oder Hostname des Home Servers",
+          "password": "Das Server-Passwort aus der App „SELVE Home“. Leer lassen, wenn keines gesetzt ist."
+        }
+      },
+      "discovery_confirm": {
+        "title": "Home Server gefunden",
+        "description": "Möchtest du den SELVE Home Server 2 unter {host} hinzufügen?",
+        "data": {
+          "password": "Passwort"
+        },
+        "data_description": {
+          "password": "Das Server-Passwort aus der App „SELVE Home“. Leer lassen, wenn keines gesetzt ist."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Passwort erforderlich",
+        "description": "Der Home Server unter {host} lehnt das gespeicherte Passwort ab.",
+        "data": {
+          "password": "Passwort"
+        },
+        "data_description": {
+          "password": "Das aktuelle Server-Passwort aus der App „SELVE Home“"
+        }
+      },
+      "reconfigure": {
+        "title": "Verbindung ändern",
+        "description": "Geräte, Entitäten und Automationen bleiben erhalten.",
+        "data": {
+          "host": "Adresse",
+          "password": "Passwort"
+        },
+        "data_description": {
+          "host": "IP-Adresse oder Hostname des Home Servers",
+          "password": "Leer lassen, um das gespeicherte Passwort zu behalten."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Der Home Server ist unter dieser Adresse nicht erreichbar.",
+      "invalid_auth": "Der Home Server lehnt das Passwort ab.",
+      "unexpected_answer": "Das Gerät hat geantwortet, aber nicht wie erwartet: {error}. Prüfe Adresse und Passwort.",
+      "unknown": "Unerwarteter Fehler. Details stehen im Protokoll."
+    },
+    "abort": {
+      "already_configured": "Dieser Home Server ist bereits eingerichtet.",
+      "already_in_progress": "Die Einrichtung dieses Home Servers läuft bereits.",
+      "reauth_successful": "Das Passwort wurde gespeichert.",
+      "reconfigure_successful": "Die Verbindung wurde geändert.",
+      "wrong_device": "Unter dieser Adresse antwortet ein anderer Home Server."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optionen",
+        "data": {
+          "scan_interval": "Abfrageintervall",
+          "import_groups": "Gruppen übernehmen",
+          "invert_position": "Position umkehren",
+          "invert_switch": "Schaltzustand umkehren",
+          "ignore_position": "Position berechnen"
+        },
+        "data_description": {
+          "scan_interval": "Solange sich etwas bewegt, wird alle 2 Sekunden abgefragt.",
+          "import_groups": "Zeigt die Gruppen aus der SELVE-App als eigene Rollläden und Schalter.",
+          "invert_position": "Einschalten, falls 0 % und 100 % vertauscht sind.",
+          "invert_switch": "Einschalten, falls commeo-Steckdosen „an“ zeigen, obwohl sie aus sind.",
+          "ignore_position": "Für commeo-Geräte: Einschalten, wenn der Home Server keine oder immer dieselbe Position meldet. Trage danach bei jedem Rollladen „Laufzeit auf“ und „Laufzeit zu“ ein. iveo-Geräte brauchen das nicht."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "emergency": {
+        "name": "Notalarm"
+      },
+      "frost_alarm": {
+        "name": "Frostalarm"
+      },
+      "obstacle": {
+        "name": "Hindernis"
+      },
+      "overload": {
+        "name": "Überlastung"
+      },
+      "rain": {
+        "name": "Regen"
+      },
+      "rain_alarm": {
+        "name": "Regenalarm"
+      },
+      "sensor_lost": {
+        "name": "Sensor verloren"
+      },
+      "wind_alarm": {
+        "name": "Windalarm"
+      },
+      "wind_threshold": {
+        "name": "Wind über Schwellwert"
+      }
+    },
+    "button": {
+      "go_position_1": {
+        "name": "Position 1 anfahren"
+      },
+      "go_position_2": {
+        "name": "Position 2 anfahren"
+      },
+      "learn_finish": {
+        "name": "Endlage erreicht"
+      },
+      "learn_start": {
+        "name": "Lernfahrt starten"
+      },
+      "save_position_1": {
+        "name": "Als Position 1 speichern"
+      },
+      "save_position_2": {
+        "name": "Als Position 2 speichern"
+      },
+      "step_down": {
+        "name": "Schritt ab"
+      },
+      "step_up": {
+        "name": "Schritt auf"
+      }
+    },
+    "number": {
+      "closing_time": {
+        "name": "Laufzeit zu"
+      },
+      "opening_time": {
+        "name": "Laufzeit auf"
+      }
+    },
+    "select": {
+      "device_type": {
+        "name": "Gerätetyp",
+        "state": {
+          "cover": "Antrieb",
+          "switch": "Steckdose oder Schalter"
+        }
+      }
+    },
+    "sensor": {
+      "light": {
+        "name": "Helligkeitsstufe",
+        "state": {
+          "dark": "Dunkel",
+          "twilight": "Dämmerung",
+          "normal": "Normal",
+          "sunny": "Sonnig"
+        }
+      },
+      "rssi": {
+        "name": "WLAN-Signal"
+      },
+      "started": {
+        "name": "Letzter Neustart"
+      },
+      "sun": {
+        "name": "Sonnenintensität {number}"
+      }
+    },
+    "switch": {
+      "automatic": {
+        "name": "Automatikbetrieb"
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Der Home Server ist nicht erreichbar ({error})."
+    },
+    "command_failed": {
+      "message": "Der Home Server hat den Befehl {command} nicht angenommen: {error}"
+    },
+    "invalid_auth": {
+      "message": "Der Home Server lehnt das Passwort ab."
+    },
+    "learning_needs_end": {
+      "message": "Fahre den Rollladen vor der Lernfahrt einmal ganz auf oder ganz zu."
+    },
+    "learning_too_short": {
+      "message": "Die Lernfahrt war zu kurz oder nicht aktiv. Es wurde nichts gespeichert."
+    },
+    "position_unknown": {
+      "message": "Die Position ist noch nicht bekannt. Fahre den Rollladen einmal ganz auf oder ganz zu."
+    },
+    "update_failed": {
+      "message": "Der Home Server hat unerwartet geantwortet: {error}"
+    }
+  }
+}
