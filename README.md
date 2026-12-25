@@ -112,7 +112,7 @@ These positions only exist in Home Assistant, not for hand-held transmitters. If
 
 ## Troubleshooting
 
-- **A device is missing or recognized wrongly:** Go to **Devices & services > SELVE Home Server 2 > Download diagnostics** and attach the file to an [issue](https://github.com/Dennis1402/selve-home-server-2/issues). It contains the raw data of all devices, including their radio addresses. Password, network data and group names are redacted.
+- **A device is missing or recognized wrongly:** Go to **Devices & services > SELVE Home Server 2 > Download diagnostics** and attach the file to an [issue](https://github.com/Dennis1402/selve-home-server-2/issues). It contains the raw data of all devices. Password, network data and group names are redacted, and numbers replace the radio addresses. Home Assistant itself adds general information, such as its version, the time zone and the list of your custom integrations.
 - **New IP address:** The integration takes it over as soon as Home Assistant sees it through DHCP and the old address no longer answers. Otherwise, use **Reconfigure**.
 
 ## Removal

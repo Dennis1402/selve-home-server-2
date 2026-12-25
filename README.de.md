@@ -112,7 +112,7 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Hom
 
 ## Fehlersuche
 
-- **Gerät fehlt oder ist falsch erkannt:** Lade unter **Geräte & Dienste > SELVE Home Server 2 > Diagnose herunterladen** die Diagnosedatei und hänge sie an eine [Fehlermeldung](https://github.com/Dennis1402/selve-home-server-2/issues). Sie enthält die Rohdaten aller Geräte samt Funkadressen. Passwort, Netzwerkdaten und Gruppennamen sind geschwärzt.
+- **Gerät fehlt oder ist falsch erkannt:** Lade unter **Geräte & Dienste > SELVE Home Server 2 > Diagnose herunterladen** die Diagnosedatei und hänge sie an eine [Fehlermeldung](https://github.com/Dennis1402/selve-home-server-2/issues). Sie enthält die Rohdaten aller Geräte. Passwort, Netzwerkdaten und Gruppennamen sind geschwärzt, die Funkadressen durch Nummern ersetzt. Home Assistant selbst ergänzt allgemeine Angaben wie seine Version, die Zeitzone und die Liste deiner benutzerdefinierten Integrationen.
 - **Neue IP-Adresse:** Die Integration übernimmt sie, sobald Home Assistant sie per DHCP sieht und die alte Adresse nicht mehr antwortet. Sonst hilft **Neu konfigurieren**.
 
 ## Entfernen
