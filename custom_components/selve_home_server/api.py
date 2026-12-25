@@ -289,8 +289,12 @@ class SelveClient:
         try:
             return parse_response(text)
         except SelveError as err:
-            # The server could repeat the request, and with it the password
-            raise type(err)(self._redact(str(err))[:MAX_TEXT]) from None
+            # The server could repeat the request, and with it the password or the
+            # radio address. People post these texts in public issues.
+            message = self._redact(str(err))
+            if address := query.get("adr"):
+                message = re.sub(re.escape(address), "***", message, flags=re.I)
+            raise type(err)(message[:MAX_TEXT]) from None
 
     async def _async_exchange(
         self,

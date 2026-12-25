@@ -109,7 +109,7 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Hom
 - **Netzwerk:** Mach den Home Server nicht aus dem Internet erreichbar, zum Beispiel über eine Portfreigabe. Wenn du ein eigenes Netz für Smart-Home-Geräte hast, gehört er dorthin, zusammen mit einer Regel, die Home Assistant den Zugriff erlaubt.
 - **Speicherung:** Wie jede Integration legt auch diese das Passwort in der Konfiguration von Home Assistant ab, und damit in den Backups. Verschlüssele deine Backups.
 - **UDP:** Home Assistant lauscht auf den Ports 1901 und 1902 auf Änderungsmeldungen. Eine Meldung löst nur eine frühere Abfrage aus, und nur eine begrenzte Zahl davon zählt.
-- Das Passwort erscheint weder im Protokoll noch in der Diagnosedatei. Es gibt keine Verbindung zu einer Cloud und keine Telemetrie.
+- Die Integration schreibt weder das Passwort noch Funkadressen ins Protokoll oder in die Diagnosedatei. Es gibt keine Verbindung zu einer Cloud und keine Telemetrie.
 
 ## Fehlersuche
 
