@@ -33,10 +33,12 @@ MAX_RESPONSE_SIZE = 1024 * 1024
 MAX_PORT = 65535
 
 # Sending these twice would move the motor twice
-_NOT_REPEATABLE = frozenset({CMD_STEP_UP, CMD_STEP_DOWN})
+NOT_REPEATABLE = frozenset({CMD_STEP_UP, CMD_STEP_DOWN})
 
 _SUCCESS = "XC_SUC"
 _ERROR = "XC_ERR"
+# Firmware 1.14.1 sends this when it gets several commands in a row (issue 4)
+_REJECTED = "010000"
 _AUTH_HINTS = ("auth", "password", "passwort", "access denied", "unauthorized")
 
 
@@ -58,6 +60,10 @@ class SelveAuthError(SelveError):
 
 class SelveResponseError(SelveError):
     """The Home Server answered with an error or with something unexpected."""
+
+
+class SelveRejectedError(SelveResponseError):
+    """The Home Server rejected a command that it may accept a little later."""
 
 
 def normalize_host(value: str) -> str:
@@ -155,6 +161,8 @@ def _error_from(detail: Any) -> SelveError:
     message = clean_text(text, MAX_RESPONSE_SIZE)
     if any(hint in message.lower() for hint in _AUTH_HINTS):
         return SelveAuthError(message)
+    if isinstance(detail, Mapping) and detail.get("code") == _REJECTED:
+        return SelveRejectedError(message)
     return SelveResponseError(message or "unknown error")
 
 
@@ -235,7 +243,7 @@ class SelveClient:
             "POST",
             "cmd",
             body={"XC_FNC": "SendGenericCmd", "id": sid, "data": data},
-            repeat=command not in _NOT_REPEATABLE,
+            repeat=command not in NOT_REPEATABLE,
         )
 
     async def _async_request(

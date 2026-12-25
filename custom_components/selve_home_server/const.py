@@ -23,6 +23,12 @@ MAX_SCAN_INTERVAL: Final = 300
 FAST_SCAN_INTERVAL: Final = timedelta(seconds=2)
 FAST_SCAN_WINDOW: Final = 10.0
 GATEWAY_INFO_INTERVAL: Final = 300.0
+# An answer takes about a second. A server that needs longer than this is busy, for
+# example because many motors move. Then it is asked less often.
+SLOW_ANSWER: Final = 3.0
+BUSY_SCAN_INTERVAL: Final = timedelta(seconds=10)
+# Seconds before a commeo command that was rejected is sent once more
+REPEAT_DELAY: Final = 2.0
 # A server that restarts is back within seconds. For this long, the last state stays,
 # because Home Assistant skips commands to unavailable entities.
 MAX_GAP: Final = 30.0

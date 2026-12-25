@@ -90,7 +90,7 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Hom
 
 | Option | Wirkung |
 | --- | --- |
-| Abfrageintervall | 5 bis 300 Sekunden, Standard 15. Bei Bewegung wird alle 2 Sekunden abgefragt. |
+| Abfrageintervall | 5 bis 300 Sekunden, Standard 15. Bei Bewegung wird alle 2 Sekunden abgefragt, oder alle 10 Sekunden, wenn der Server langsam antwortet. |
 | Gruppen übernehmen | Zeigt SELVE-Gruppen als eigene Geräte. |
 | Position berechnen | Nur für commeo: nutzt die Laufzeit statt der gemeldeten Position. |
 | Position umkehren | Falls 0 % und 100 % vertauscht sind. |
@@ -101,6 +101,7 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Hom
 - Homematic-IP-Geräte am Home Server beschreibt die API nicht. Sie werden übersprungen.
 - Netzwerksuche und Änderungsmeldungen per UDP (Ports 1901 und 1902) stehen nicht in der SELVE-Dokumentation. Klappen sie nicht, reichen IP-Adresse und Abfrage.
 - Antwortet der Home Server nicht, behalten die Geräte 30 Sekunden lang ihren letzten Zustand, und ein Befehl, der nicht ankommt, führt zu einer Fehlermeldung. Danach sind die Geräte nicht verfügbar, und die Integration fragt immer seltener nach, im Abstand von höchstens 60 Sekunden. So lange kann es dauern, bis sie wieder da sind.
+- Fahren viele Antriebe, kann der Home Server überlastet sein und Befehle ablehnen. Einen abgelehnten commeo-Befehl schickt die Integration nach 2 Sekunden noch einmal, außer bei einzelnen Schritten.
 
 ## Sicherheit
 

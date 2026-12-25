@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -19,13 +20,16 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
+    NOT_REPEATABLE,
     SelveAuthError,
     SelveClient,
     SelveConnectionError,
     SelveError,
+    SelveRejectedError,
     SelveResponseError,
 )
 from .const import (
+    BUSY_SCAN_INTERVAL,
     CONF_IGNORE_POSITION,
     CONF_IMPORT_GROUPS,
     CONF_INVERT_SWITCH,
@@ -39,6 +43,8 @@ from .const import (
     MAX_GAP,
     MAX_POSITION_GAP,
     MAX_RETRY_INTERVAL,
+    REPEAT_DELAY,
+    SLOW_ANSWER,
 )
 from .models import (
     DeviceDetails,
@@ -136,6 +142,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._gap_started: float | None = None
         self._position_gaps: dict[str, float] = {}
         self._fast_until = 0.0
+        self._busy_until = 0.0
+        self._latest_commands: dict[str, object] = {}
         self._info: GatewayInfo | None = None
         self._info_expires = 0.0
         self._store = travel_store(hass, entry.entry_id)
@@ -152,7 +160,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Fetch the state of all devices."""
         try:
             info = await self._async_get_info()
-            self.raw_states = await self.client.async_get_states()
+            self.raw_states = await self._async_get_states()
         except SelveAuthError as err:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_auth"
@@ -181,12 +189,30 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         await self._async_load_details()
         devices = self._keep_positions(self._parse())
         moving = any(device.run_state for device in devices.values())
+        fast = BUSY_SCAN_INTERVAL if self.is_busy else FAST_SCAN_INTERVAL
         self.update_interval = (
-            min(FAST_SCAN_INTERVAL, self._scan_interval)
+            min(fast, self._scan_interval)
             if moving or monotonic() < self._fast_until
             else self._scan_interval
         )
         return SelveData(info, devices)
+
+    @property
+    def is_busy(self) -> bool:
+        """Return True for a while after an answer that took long."""
+        return monotonic() < self._busy_until
+
+    async def _async_get_states(self) -> list[Any]:
+        """Return the state of all devices, and note if the server is busy."""
+        started = monotonic()
+        try:
+            return await self.client.async_get_states()
+        finally:
+            now = monotonic()
+            is_slow = now - started > SLOW_ANSWER
+            self._busy_until = (
+                now + BUSY_SCAN_INTERVAL.total_seconds() if is_slow else 0.0
+            )
 
     def _is_short_gap(self, err: SelveError) -> bool:
         """Return True as long as the last state may stay although an update failed."""
@@ -348,7 +374,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     ) -> None:
         """Send a command, and show the expected state until the next update."""
         try:
-            await self.client.async_send_command(device.sid, command, value)
+            await self._async_send_or_repeat(device, command, value)
         except SelveAuthError as err:
             self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
@@ -374,6 +400,31 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             self.async_update_listeners()
         self._fast_until = monotonic() + FAST_SCAN_WINDOW
         await self.async_request_refresh()
+
+    async def _async_send_or_repeat(
+        self, device: SelveDevice, command: str, value: int | None
+    ) -> None:
+        """Send a command, and repeat it once if a busy server rejects it.
+
+        This is only for commeo. The position of an iveo motor is calculated from the
+        moment of the command, and nobody knows if a rejected one has moved it.
+        """
+        this_command = object()
+        targets = [device, *(self.members_of(device) if device.is_group else [])]
+        keys = [target.key for target in targets]
+        self._latest_commands.update(dict.fromkeys(keys, this_command))
+        try:
+            await self.client.async_send_command(device.sid, command, value)
+        except SelveRejectedError:
+            if not device.has_feedback or command in NOT_REPEATABLE:
+                raise
+            await asyncio.sleep(REPEAT_DELAY)
+            if any(self._latest_commands[key] is not this_command for key in keys):
+                # The repetition would undo a newer command
+                raise
+        else:
+            return
+        await self.client.async_send_command(device.sid, command, value)
 
     def travel_times(self, key: str) -> TravelTimes:
         """Return the travel times that were measured or entered for a cover."""
