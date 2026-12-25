@@ -12,9 +12,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from tests.gateway import MAC, Gateway, motor
 
-from .common import Find, Setup, call, refresh, state_of
+from .common import Find, Setup, call, position_of, refresh, state_of
 
 
+@pytest.mark.parametrize("new_format", [False, True])
 @pytest.mark.parametrize(
     ("platform", "key", "state", "attributes"),
     [
@@ -42,14 +43,17 @@ from .common import Find, Setup, call, refresh, state_of
 )
 async def test_recognized(  # noqa: PLR0917
     hass: HomeAssistant,
+    gateway: Gateway,
     setup: Setup,
     entity_id: Find,
     platform: str,
     key: str,
     state: str,
     attributes: dict[str, Any],
+    new_format: bool,
 ) -> None:
     """Every device has the right kind and state."""
+    gateway.new_format = new_format
     await setup()
     current = state_of(hass, entity_id(platform, key))
     if state.endswith(".0"):
@@ -137,6 +141,39 @@ async def test_commands(  # noqa: PLR0917
     await setup()
     await call(hass, service, entity_id(service.split(".", maxsplit=1)[0], key), **data)
     assert gateway.commands == [command]
+
+
+async def test_firmware_1_14(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Positions, groups and commands work with the format of firmware 1.14.1."""
+    gateway.new_format = True
+    # One shutter is in two groups
+    gateway.devices["11"] = {**gateway.devices["10"], "sid": "11", "adr": "00000003"}
+    gateway.devices["01"]["group"] = "1011"
+    entry = await setup()
+    left = entity_id("cover", "cm_0000006d")
+    both = entity_id("cover", "group_cm_00000002")
+    single = entity_id("cover", "group_cm_00000003")
+    assert position_of(hass, left) == 100
+    assert position_of(hass, both) == 50
+    assert position_of(hass, single) == 100
+    # Calculated positions are only for motors that report none
+    registry = er.async_get(hass)
+    number = f"{MAC}_cm_0000006d_opening_time"
+    assert registry.async_get_entity_id("number", DOMAIN, number) is None
+
+    await call(hass, "cover.set_cover_position", left, position=30)
+    await refresh(hass, entry)
+    assert state_of(hass, left).state == "closing"
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert position_of(hass, left) == position_of(hass, single) == 30
+    await call(hass, "cover.close_cover", both)
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert gateway.commands == [("01", "moveTo", 70), ("10", "moveDown", None)]
+    assert state_of(hass, both).state == state_of(hass, single).state == "closed"
 
 
 async def test_commeo_movement(
