@@ -31,6 +31,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - run: pip install homeassistant pytest ruff
+      - run: pip install uv && uv pip install --system homeassistant pytest-homeassistant-custom-component ruff
+      - run: uv pip list --system | grep -iE "^(homeassistant|pytest|aiohttp) "
       - run: ruff check custom_components tests
       - run: python -m pytest

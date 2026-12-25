@@ -1,0 +1,234 @@
+"""Reproduce the problems that the audit found."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import timedelta
+import socket
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.selve_home_server.const import DOMAIN
+from custom_components.selve_home_server.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+from homeassistant.components.diagnostics import DOMAIN as DIAGNOSTICS
+from homeassistant.config_entries import SOURCE_DHCP, ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+from homeassistant.util import dt as dt_util
+from tests.gateway import MAC, PASSWORD, Gateway
+
+from .conftest import Setup
+
+type Find = Callable[[str, str], str]
+
+FAST = {"iv_01": {"opening": 1.0, "closing": 1.0, "position": 100}}
+
+
+async def call(hass: HomeAssistant, service: str, entity: str, **data: Any) -> None:
+    """Call a service and wait for it."""
+    domain, name = service.split(".")
+    await hass.services.async_call(
+        domain, name, {"entity_id": entity, **data}, blocking=True
+    )
+
+
+async def test_plain_group_name(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A group name with an umlaut does not stop the integration."""
+    gateway.devices["10"]["name"] = "Küche"
+    entry = await setup()
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_senseless_start_time(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A senseless start time does not cost the weather sensors."""
+    gateway.info["start"] = 99999999999999
+    await setup()
+    assert entity_id("sensor", "cm_00d88019_illuminance")
+
+
+async def test_travel_times_survive_reload(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Values that were just entered are not lost by a reload."""
+    entry = await setup()
+    number = entity_id("number", "iv_01_opening_time")
+    await call(hass, "number.set_value", number, value=18.7)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(number)
+    assert state is not None
+    assert float(state.state) == 18.7
+
+
+async def test_position_survives_reload_while_moving(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """After a reload during a full run, the position is the end of the run."""
+    entry = await setup({"iv_01": {"opening": 20.0, "closing": 20.0, "position": 100}})
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.close_cover", cover)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(cover)
+    assert state is not None
+    assert state.attributes["current_position"] == 0
+
+
+async def test_position_button_cancels_planned_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The stop that was planned for a position does not hit the next run."""
+    await setup(FAST)
+    await call(
+        hass, "cover.set_cover_position", entity_id("cover", "iv_01"), position=40
+    )
+    await call(hass, "button.press", entity_id("button", "iv_01_go_position_2"))
+    await asyncio.sleep(0.9)
+    assert [command for _, command, _ in gateway.commands] == ["moveDown", "movetoP2"]
+
+
+async def test_simultaneous_positions_leave_one_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Two positions at the same moment do not leave a forgotten stop behind."""
+    await setup({"iv_01": {**FAST["iv_01"], "saved_position_1": 70}})
+    gateway.delay = 0.05
+    cover = entity_id("cover", "iv_01")
+    await asyncio.gather(
+        call(hass, "cover.set_cover_position", cover, position=40),
+        call(hass, "button.press", entity_id("button", "iv_01_go_position_1")),
+    )
+    await asyncio.sleep(1.2)
+    assert [command for _, command, _ in gateway.commands].count("stop") == 1
+
+
+async def test_slower_polling_while_offline(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A server that went away during a movement is not asked every two seconds."""
+    entry = await setup()
+    await call(hass, "cover.close_cover", entity_id("cover", "cm_0000006d"))
+    coordinator = entry.runtime_data
+    await coordinator.async_refresh()
+    assert coordinator.update_interval == timedelta(seconds=2)
+    gateway.mode = "http_500"
+    for _ in range(5):
+        await coordinator.async_refresh()
+    assert coordinator.update_interval >= timedelta(seconds=60)
+    gateway.mode = None
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+
+
+async def test_command_after_dropped_connection(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A command survives a connection that the server has closed."""
+    await setup()
+    gateway.drop_next = 1
+    await call(hass, "cover.close_cover", entity_id("cover", "iv_01"))
+    assert gateway.commands == [("04", "moveDown", None)]
+
+
+async def test_other_server_at_the_address(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """Devices of another server are not mixed into this entry."""
+    gateway.info["mac"] = "40-66-7a-ff-ff-ff"
+    entry = await setup()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_huge_answer(hass: HomeAssistant, gateway: Gateway, setup: Setup) -> None:
+    """An answer without end is not loaded into memory."""
+    entry = await setup()
+    gateway.mode = "huge"
+    await entry.runtime_data.async_refresh()
+    assert "too large" in str(entry.runtime_data.last_exception)
+
+
+async def test_password_and_forged_lines_stay_out_of_the_log(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error text from the server cannot leak the password or forge a line."""
+    entry = await setup()
+    gateway.mode = "echo"
+    # The text contains "auth", so check the plain error as well
+    with patch("custom_components.selve_home_server.api._AUTH_HINTS", ()):
+        await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    text = f"{caplog.text} {entry.runtime_data.last_exception}"
+    assert PASSWORD not in text
+    assert "\nERROR forged line" not in text
+
+
+async def test_dhcp_does_not_move_a_working_server(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A forged DHCP request cannot redirect a server that still answers."""
+    entry = await setup()
+    await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_DHCP},
+        data=DhcpServiceInfo(
+            ip="192.0.2.66", hostname="selve", macaddress=MAC.replace(":", "")
+        ),
+    )
+    assert entry.data["host"] == gateway.host
+
+
+async def test_diagnostics_hide_unknown_fields(
+    hass: HomeAssistant, setup: Setup
+) -> None:
+    """Fields that a new firmware adds are redacted, and so are names."""
+    assert DIAGNOSTICS
+    entry = await setup()
+    text = str(await async_get_config_entry_diagnostics(hass, entry))
+    for secret in (PASSWORD, "wifi-name", "CLOUD-ID", "SERIAL-1"):
+        assert secret not in text
+    assert "token-of-new-firmware" not in text
+    assert "QWxsZSBSb2xsbMOkZGVu" not in text
+
+
+async def test_flood_of_notices(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A flood of UDP notices does not turn into a flood of requests."""
+    await setup()
+    before = gateway.count("GetStates")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        for _ in range(50):
+            sender.sendto(b"{XC_EVT}", ("127.0.0.1", 1902))
+            await asyncio.sleep(0)
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+            await hass.async_block_till_done()
+    assert before < gateway.count("GetStates") <= before + 12
+
+
+async def test_sensor_value_that_appears_later(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A value that is missing at the start gets its entity later."""
+    entry: MockConfigEntry = await setup()
+    gateway.devices["05"]["states"].update(temp_state="1", temp="21.5")
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id("sensor", "cm_00d88019_temperature"))
+    assert state is not None
+    assert float(state.state) == 21.5
