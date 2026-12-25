@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import logging
 import socket
 from time import monotonic
 from unittest.mock import patch
@@ -74,7 +75,7 @@ async def test_short_interruption(  # noqa: PLR0917
 async def test_interruption_gets_too_long(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
-    """The last state stays for half a minute, and every interruption counts anew."""
+    """The last state stays for a minute, and every interruption counts anew."""
     entry = await setup()
     cover = entity_id("cover", "cm_0000006d")
     clock = f"{COORDINATOR}.monotonic"
@@ -82,13 +83,13 @@ async def test_interruption_gets_too_long(
     for start in (now, now + 100):
         states = []
         gateway.mode = "busy"
-        for seconds in (0, 29, 31):
+        for seconds in (0, 59, 61):
             with patch(clock, return_value=start + seconds):
                 await refresh(hass, entry)
             states.append(state_of(hass, cover).state)
         assert states == ["open", "open", "unavailable"]
         gateway.mode = None
-        with patch(clock, return_value=start + 60):
+        with patch(clock, return_value=start + 90):
             await refresh(hass, entry)
         assert state_of(hass, cover).state == "open"
 
@@ -166,16 +167,23 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("quick")
 @pytest.mark.parametrize("key", ["cm_0000006d", "group_cm_00000002"])
-async def test_rejected_command_is_repeated(
-    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+async def test_rejected_command_is_repeated(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    caplog: pytest.LogCaptureFixture,
+    key: str,
 ) -> None:
     """A busy server rejects a command, but accepts it a little later (issue 4)."""
+    caplog.set_level(logging.DEBUG, COORDINATOR)
     await setup()
     gateway.reject_next = 1
     await call(hass, "cover.close_cover", entity_id("cover", key))
     sid = "01" if key == "cm_0000006d" else "10"
     assert gateway.commands == [(sid, "moveDown", None)]
     assert gateway.count("command") == 2
+    assert caplog.text.count(f"rejected moveDown for device '{sid}'") == 1
 
 
 @pytest.mark.usefixtures("quick")

@@ -100,7 +100,7 @@ These positions only exist in Home Assistant, not for hand-held transmitters. If
 
 - The API does not describe Homematic IP devices on the Home Server. They are skipped.
 - The network search and change notices over UDP (ports 1901 and 1902) are not part of SELVE's documentation. If they do not work, the IP address and polling are enough.
-- If the Home Server does not answer, the devices keep their last state for 30 seconds, and a command that cannot be sent causes an error. After that, the devices are unavailable, and the integration asks less and less often, at most every 60 seconds. They can take that long to come back.
+- If the Home Server does not answer, the devices keep their last state for 60 seconds, and a command that cannot be sent causes an error. After that, the devices are unavailable, and the integration asks less and less often, at most every 60 seconds. They can take that long to come back.
 - With many moving motors, the Home Server can be busy and reject commands. The integration sends a rejected commeo command once more after 2 seconds, except for single steps.
 
 ## Security
