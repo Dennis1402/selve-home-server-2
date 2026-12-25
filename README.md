@@ -109,7 +109,7 @@ These positions only exist in Home Assistant, not for hand-held transmitters. If
 - **Network:** Do not make the Home Server reachable from the internet, for example with a port forwarding. If you have a separate network for smart home devices, it belongs there, together with a rule that lets Home Assistant reach it.
 - **Storage:** Like every integration, this one keeps the password in the configuration of Home Assistant, and so in its backups. Encrypt your backups.
 - **UDP:** Home Assistant listens on ports 1901 and 1902 for change notices. A notice only causes an earlier update, and only a limited number of them count.
-- The password never appears in the log or in diagnostics. There are no connections to a cloud and no telemetry.
+- The integration writes neither the password nor radio addresses to the log or to diagnostics. There are no connections to a cloud and no telemetry.
 
 ## Troubleshooting
 

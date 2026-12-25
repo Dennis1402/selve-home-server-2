@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import logging
 import socket
+from typing import Any
 from unittest.mock import patch
 
+from aiohttp import web
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -22,7 +25,7 @@ from homeassistant.config_entries import SOURCE_DHCP, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.util import dt as dt_util
-from tests.gateway import MAC, PASSWORD, Gateway
+from tests.gateway import MAC, NAMES, PASSWORD, Gateway
 
 from .common import Find, Setup, call
 
@@ -167,6 +170,32 @@ async def test_password_and_forged_lines_stay_out_of_the_log(
     text = f"{caplog.text} {entry.runtime_data.last_exception}"
     assert PASSWORD not in text
     assert "\nERROR forged line" not in text
+
+
+async def test_radio_addresses_stay_out_of_the_log(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """People post debug lines, so these name the device number instead (issue 4)."""
+    package = f"custom_components.{DOMAIN}"
+    caplog.set_level(logging.DEBUG, package)
+    original = gateway._result
+
+    async def repeat_address(name: str, request: Any) -> Any:
+        if name != "GetConfig":
+            return await original(name, request)
+        address = request.query["adr"].lower()
+        return web.json_response({"XC_ERR": {"msg": f"{address} is unknown"}})
+
+    gateway._result = repeat_address  # type: ignore[method-assign]
+    await setup()
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith(package)]
+    text = "\n".join(lines).lower()
+    assert "no configuration available for device '01': " in text
+    assert "*** is unknown" in text
+    assert [address for address in NAMES if address.lower() in text] == []
 
 
 async def test_dhcp_does_not_move_a_working_server(

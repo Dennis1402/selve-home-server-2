@@ -319,7 +319,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 details = await self.client.async_get_details(str(raw["adr"]))
             except SelveError as err:
                 # The device works without a name, so this is no reason to fail
-                _LOGGER.debug("No configuration available for %s: %s", key, err)
+                # Not the key, because it contains the radio address
+                _LOGGER.debug(
+                    "No configuration available for device %r: %s", raw.get("sid"), err
+                )
                 self._attempts[key] = self._attempts.get(key, 0) + 1
                 if self._attempts[key] < _DETAIL_ATTEMPTS:
                     if isinstance(err, SelveConnectionError):
