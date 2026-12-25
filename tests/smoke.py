@@ -87,6 +87,9 @@ async def run(folder: Path) -> list[str]:
         if gateway.count("GetStates") >= 2 or output.done():
             break
     if not output.done():
+        # Let the start finish, because only then everything is saved
+        await asyncio.sleep(20)
+    if not output.done():
         process.send_signal(signal.SIGTERM)
     log = (await output)[0].decode(errors="replace")
     await gateway.server.close()
@@ -94,7 +97,10 @@ async def run(folder: Path) -> list[str]:
 
     registry = folder / ".storage" / "core.entity_registry"
     if not registry.exists():
-        return ["Home Assistant did not start"]
+        stored = sorted(file.name for file in registry.parent.iterdir())
+        updates = gateway.count("GetStates")
+        code = process.returncode
+        return [f"No entities. Exit code {code}, {updates} updates, files: {stored}"]
     problems = []
     entities = json.loads(registry.read_text())["data"]["entities"]
     found = {e["unique_id"] for e in entities if e["platform"] == DOMAIN}
