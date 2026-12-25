@@ -178,6 +178,10 @@ class Gateway:
             return web.Response(status=500, text="internal error")
         if self.mode == "redirect":
             return web.Response(status=302, headers={"Location": "/elsewhere"})
+        if self.mode == "busy":
+            # Firmware 1.14.1 sent this in issue 4, probably while it restarted
+            error = {"code": "000010", "msg": "communication error"}
+            return web.json_response({"XC_ERR": error})
         if self.mode == "garbage":
             return web.Response(text="<html>not a gateway</html>")
         if self.mode == "nested":

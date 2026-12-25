@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from time import monotonic
+from unittest.mock import patch
 
 import pytest
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from tests.gateway import Gateway
 
-from .common import Find, Setup, refresh, state_of
+from .common import Find, Setup, call, position_of, refresh, state_of
 
 
+@pytest.mark.usefixtures("no_gap")
 @pytest.mark.parametrize("mode", ["drop", "http_500", "garbage", "huge"])
 async def test_interruption(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, mode: str
@@ -32,6 +36,121 @@ async def test_interruption(
     await refresh(hass, entry)
     assert state_of(hass, cover).state == "open"
     assert entry.runtime_data.update_interval.total_seconds() == 15
+
+
+@pytest.mark.parametrize("mode", ["drop", "http_500", "busy"])
+async def test_short_interruption(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+) -> None:
+    """A server that is back within seconds keeps the last state (issue 4)."""
+    entry = await setup({"iv_01": {"opening": 20.0, "closing": 20.0, "position": 60}})
+    covers = [entity_id("cover", key) for key in ("cm_0000006d", "iv_01")]
+    before = [state_of(hass, cover) for cover in covers]
+    assert [state.attributes["current_position"] for state in before] == [100, 60]
+    gateway.mode = mode
+    for _ in range(3):
+        await refresh(hass, entry)
+        assert [state_of(hass, cover) for cover in covers] == before
+        assert entry.runtime_data.update_interval.total_seconds() == 10
+    gateway.mode = None
+    gateway.devices["01"]["states"]["position"] = "100"
+    await refresh(hass, entry)
+    assert state_of(hass, covers[0]).state == "closed"
+    assert state_of(hass, covers[1]) == before[1]
+    assert entry.runtime_data.update_interval.total_seconds() == 15
+    assert "ERROR" not in caplog.text
+
+
+async def test_interruption_gets_too_long(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The last state stays for half a minute, and every interruption counts anew."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    clock = "custom_components.selve_home_server.coordinator.monotonic"
+    now = monotonic()
+    for start in (now, now + 100):
+        states = []
+        gateway.mode = "busy"
+        for seconds in (0, 29, 31):
+            with patch(clock, return_value=start + seconds):
+                await refresh(hass, entry)
+            states.append(state_of(hass, cover).state)
+        assert states == ["open", "open", "unavailable"]
+        gateway.mode = None
+        with patch(clock, return_value=start + 60):
+            await refresh(hass, entry)
+        assert state_of(hass, cover).state == "open"
+
+
+async def test_command_during_short_interruption(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A command is not skipped. If it cannot be sent, there is an error."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    gateway.mode = "busy"
+    await refresh(hass, entry)
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.close_cover", cover)
+    gateway.mode = None
+    await call(hass, "cover.close_cover", cover)
+    assert gateway.commands == [("01", "moveDown", None)]
+
+
+async def test_positions_are_missing_for_a_while(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """After a restart, the server knows no positions at first (issue 4)."""
+    gateway.new_format = True
+    entry = await setup()
+    left, right, both = (
+        entity_id("cover", key)
+        for key in ("cm_0000006d", "cm_0000006e", "group_cm_00000002")
+    )
+    for sid in ("01", "03"):
+        del gateway.devices[sid]["states"]["position"]
+    clock = "custom_components.selve_home_server.coordinator.monotonic"
+    now = monotonic()
+    for seconds in (0, 299):
+        with patch(clock, return_value=now + seconds):
+            await refresh(hass, entry)
+        assert [position_of(hass, cover) for cover in (left, right, both)] == [
+            100,
+            0,
+            50,
+        ]
+    # The positions come back one after another
+    gateway.devices["01"]["states"]["position"] = "40"
+    with patch(clock, return_value=now + 301):
+        await refresh(hass, entry)
+    assert position_of(hass, left) == 60
+    assert position_of(hass, right) is None
+    assert state_of(hass, right).state == "unknown"
+
+
+@pytest.mark.parametrize("run_state", ["0", "2"])
+async def test_missing_position_after_a_movement(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    run_state: str,
+) -> None:
+    """The old position is worthless once the motor has moved."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.close_cover", cover)
+    states = gateway.devices["01"]["states"]
+    del states["position"]
+    states["run_state"] = run_state
+    await refresh(hass, entry)
+    assert position_of(hass, cover) is None
 
 
 async def test_offline_at_start(

@@ -58,6 +58,12 @@ def setup(hass: HomeAssistant, gateway: Gateway, hass_storage: dict[str, Any]) -
 
 
 @pytest.fixture
+def no_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report an interruption at once, like one that lasts longer."""
+    monkeypatch.setattr("custom_components.selve_home_server.coordinator.MAX_GAP", 0)
+
+
+@pytest.fixture
 def entity_id(hass: HomeAssistant) -> Find:
     """Return a function that finds an entity by platform and key."""
 
