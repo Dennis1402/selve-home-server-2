@@ -29,9 +29,11 @@ SLOW_ANSWER: Final = 3.0
 BUSY_SCAN_INTERVAL: Final = timedelta(seconds=10)
 # Seconds before a commeo command that was rejected is sent once more
 REPEAT_DELAY: Final = 2.0
-# A server that restarts is back within seconds. For this long, the last state stays,
-# because Home Assistant skips commands to unavailable entities.
-MAX_GAP: Final = 30.0
+# A server that restarts is back within seconds, but one that moves many motors can
+# miss a few requests in a row, and each takes 20 seconds with the pause. For this
+# long, the last state stays, because Home Assistant skips commands to unavailable
+# entities.
+MAX_GAP: Final = 60.0
 GAP_SCAN_INTERVAL: Final = timedelta(seconds=10)
 # After a restart, commeo motors report their positions one after another
 MAX_POSITION_GAP: Final = 300.0

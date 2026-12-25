@@ -422,6 +422,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if any(self._latest_commands[key] is not this_command for key in keys):
                 # The repetition would undo a newer command
                 raise
+            # Not the key, because it contains the radio address
+            _LOGGER.debug(
+                "The server rejected %s for device %r, so it is sent once more",
+                command,
+                device.sid,
+            )
         else:
             return
         await self.client.async_send_command(device.sid, command, value)
