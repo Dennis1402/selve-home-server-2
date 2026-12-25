@@ -1,0 +1,218 @@
+"""Test that every kind of device is recognized and can be controlled."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from custom_components.selve_home_server.const import DOMAIN
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from tests.gateway import MAC, Gateway, motor
+
+from .common import Find, Setup, call, refresh, state_of
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "state", "attributes"),
+    [
+        ("cover", "cm_0000006d", "open", {"device_class": "shutter"}),
+        ("cover", "cm_0000006d", "open", {"current_position": 100}),
+        ("cover", "cm_0000006e", "closed", {"current_position": 0}),
+        ("cover", "cm_0000006f", "closed", {"device_class": "awning"}),
+        ("cover", "cm_00000070", "open", {"device_class": "blind"}),
+        ("cover", "cm_00000070", "open", {"current_position": 70}),
+        ("cover", "iv_01", "open", {"assumed_state": True}),
+        ("cover", "group_cm_00000002", "open", {"current_position": 50}),
+        ("switch", "cm_007fe604", "off", {"device_class": "outlet"}),
+        ("switch", "cm_00000071", "on", {"device_class": "switch"}),
+        ("switch", "cm_0000006d_automatic", "on", {}),
+        ("sensor", "cm_00d88019_illuminance", "816.0", {}),
+        ("sensor", "cm_00d88019_sun_2", "1500.0", {}),
+        ("sensor", "cm_00d88019_wind_speed", "0.0", {}),
+        ("sensor", "cm_00d88019_light", "normal", {}),
+        ("binary_sensor", "cm_00d88019_battery", "on", {}),
+        ("binary_sensor", "cm_0000006d_connection", "on", {}),
+        ("binary_sensor", "cm_0000006d_obstacle", "off", {}),
+        ("select", "iv_01_device_type", "cover", {}),
+        ("number", "iv_01_opening_time", "0.0", {}),
+    ],
+)
+async def test_recognized(  # noqa: PLR0917
+    hass: HomeAssistant,
+    setup: Setup,
+    entity_id: Find,
+    platform: str,
+    key: str,
+    state: str,
+    attributes: dict[str, Any],
+) -> None:
+    """Every device has the right kind and state."""
+    await setup()
+    current = state_of(hass, entity_id(platform, key))
+    if state.endswith(".0"):
+        assert float(current.state) == float(state)
+    else:
+        assert current.state == state
+    assert attributes.items() <= current.attributes.items()
+
+
+async def test_registry(hass: HomeAssistant, gateway: Gateway, setup: Setup) -> None:
+    """Devices have their names and hang on the server."""
+    entry = await setup()
+    registry = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(registry, entry.entry_id)
+    names = {device.name for device in devices}
+    assert {"SELVE-Home", "Schlafzimmer links", "Markise", "Alle Rollläden"} <= names
+    (hub,) = (d for d in devices if (DOMAIN, MAC) in d.identifiers)
+    assert all(d.via_device_id == hub.id for d in devices if d is not hub)
+    # iveo devices cannot be asked for a name
+    assert gateway.count("GetConfig") == 7
+
+
+@pytest.mark.parametrize(
+    ("service", "key", "data", "command"),
+    [
+        ("cover.open_cover", "cm_0000006e", {}, ("03", "moveUp", None)),
+        ("cover.close_cover", "cm_0000006d", {}, ("01", "moveDown", None)),
+        ("cover.stop_cover", "cm_0000006d", {}, ("01", "stop", None)),
+        # SELVE counts from the top, Home Assistant from the bottom
+        (
+            "cover.set_cover_position",
+            "cm_0000006d",
+            {"position": 30},
+            ("01", "moveTo", 70),
+        ),
+        # An awning is open when it is extended, which SELVE calls down
+        ("cover.open_cover", "cm_0000006f", {}, ("06", "moveDown", None)),
+        ("cover.close_cover", "cm_0000006f", {}, ("06", "moveUp", None)),
+        (
+            "cover.set_cover_position",
+            "cm_0000006f",
+            {"position": 30},
+            ("06", "moveTo", 30),
+        ),
+        ("cover.open_cover_tilt", "cm_00000070", {}, ("07", "stepUp", None)),
+        ("cover.close_cover_tilt", "cm_00000070", {}, ("07", "stepDown", None)),
+        ("cover.close_cover", "group_cm_00000002", {}, ("10", "moveDown", None)),
+        (
+            "cover.set_cover_position",
+            "group_cm_00000002",
+            {"position": 20},
+            ("10", "moveTo", 80),
+        ),
+        ("cover.open_cover", "iv_01", {}, ("04", "moveUp", None)),
+        ("cover.close_cover", "iv_01", {}, ("04", "moveDown", None)),
+        ("cover.stop_cover", "iv_01", {}, ("04", "stop", None)),
+        ("switch.turn_on", "cm_007fe604", {}, ("02", "on", None)),
+        ("switch.turn_off", "cm_00000071", {}, ("08", "off", None)),
+        ("switch.turn_on", "cm_0000006d_automatic", {}, ("01", "auto", None)),
+        ("switch.turn_off", "cm_0000006d_automatic", {}, ("01", "manu", None)),
+        ("button.press", "cm_0000006d_go_position_1", {}, ("01", "movetoP1", None)),
+        ("button.press", "cm_0000006d_go_position_2", {}, ("01", "movetoP2", None)),
+        ("button.press", "iv_01_go_position_1", {}, ("04", "movetoP1", None)),
+        ("button.press", "iv_01_save_position_2", {}, ("04", "saveP2", None)),
+    ],
+)
+async def test_commands(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    service: str,
+    key: str,
+    data: dict[str, Any],
+    command: tuple[str, str, int | None],
+) -> None:
+    """Every control sends the documented command, exactly once."""
+    await setup()
+    await call(hass, service, entity_id(service.split(".", maxsplit=1)[0], key), **data)
+    assert gateway.commands == [command]
+
+
+async def test_commeo_movement(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A motor shows its movement until it has arrived."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.close_cover", cover)
+    assert state_of(hass, cover).state == "closing"
+    await refresh(hass, entry)
+    assert entry.runtime_data.update_interval.total_seconds() == 2
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "closed"
+
+
+async def test_new_and_missing_devices(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A new device appears by itself, a missing one becomes unavailable."""
+    entry = await setup()
+    gateway.devices["09"] = motor("09", "00000099", "5", "0")
+    await refresh(hass, entry)
+    new = entity_id("cover", "cm_00000099")
+    assert state_of(hass, new).state == "open"
+    del gateway.devices["09"]
+    await refresh(hass, entry)
+    assert state_of(hass, new).state == "unavailable"
+    assert state_of(hass, entity_id("cover", "cm_0000006d")).state == "open"
+    gateway.devices["09"] = motor("09", "00000099", "5", "100")
+    await refresh(hass, entry)
+    assert state_of(hass, new).state == "closed"
+
+
+async def test_iveo_type(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """An iveo device can be changed to a plug and back."""
+    await setup()
+    select = entity_id("select", "iv_01_device_type")
+    await call(hass, "select.select_option", select, option="switch")
+    await hass.async_block_till_done()
+    plug = entity_id("switch", "iv_01")
+    await call(hass, "switch.turn_on", plug)
+    assert gateway.commands == [("04", "on", None)]
+    assert state_of(hass, plug).state == "on"
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id("cover", DOMAIN, f"{MAC}_iv_01") is None
+    await call(hass, "select.select_option", select, option="cover")
+    await hass.async_block_till_done()
+    assert state_of(hass, entity_id("cover", "iv_01")).state == "open"
+    assert registry.async_get_entity_id("switch", DOMAIN, f"{MAC}_iv_01") is None
+
+
+async def test_rejected_command(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A command that fails tells the user, and the state stays as it was."""
+    await setup()
+    gateway.mode = "http_500"
+    plug = entity_id("switch", "cm_007fe604")
+    with pytest.raises(HomeAssistantError, match="HTTP 500"):
+        await call(hass, "switch.turn_on", plug)
+    assert state_of(hass, plug).state == "off"
+
+
+async def test_name_that_arrives_late(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A device gets its name although the first question for it failed."""
+    del gateway.devices["10"]
+    original = gateway._result
+    failed: list[str] = []
+
+    async def busy(name: str, request: Any) -> Any:
+        if name == "GetConfig" and request.query["adr"] not in failed:
+            failed.append(request.query["adr"])
+            raise RuntimeError
+        return await original(name, request)
+
+    gateway._result = busy  # type: ignore[method-assign]
+    entry = await setup()
+    await refresh(hass, entry)
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert "Schlafzimmer links" in {device.name for device in devices}

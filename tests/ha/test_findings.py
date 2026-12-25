@@ -1,12 +1,10 @@
-"""Reproduce the problems that the audit found."""
+"""The problems that the audit of version 1.3.0 found."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from datetime import timedelta
 import socket
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -26,19 +24,9 @@ from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.util import dt as dt_util
 from tests.gateway import MAC, PASSWORD, Gateway
 
-from .conftest import Setup
-
-type Find = Callable[[str, str], str]
+from .common import Find, Setup, call
 
 FAST = {"iv_01": {"opening": 1.0, "closing": 1.0, "position": 100}}
-
-
-async def call(hass: HomeAssistant, service: str, entity: str, **data: Any) -> None:
-    """Call a service and wait for it."""
-    domain, name = service.split(".")
-    await hass.services.async_call(
-        domain, name, {"entity_id": entity, **data}, blocking=True
-    )
 
 
 async def test_plain_group_name(

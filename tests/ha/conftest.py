@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from tests.gateway import MAC, PASSWORD, Gateway
 
-type Setup = Callable[..., Awaitable[MockConfigEntry]]
+from .common import Find, Setup
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +58,7 @@ def setup(hass: HomeAssistant, gateway: Gateway, hass_storage: dict[str, Any]) -
 
 
 @pytest.fixture
-def entity_id(hass: HomeAssistant) -> Callable[[str, str], str]:
+def entity_id(hass: HomeAssistant) -> Find:
     """Return a function that finds an entity by platform and key."""
 
     def find(platform: str, key: str) -> str:
