@@ -68,7 +68,8 @@ async def async_find_gateways(broadcast_addresses: list[str]) -> list[FoundGatew
     try:
         transport, protocol = await asyncio.get_running_loop().create_datagram_endpoint(
             _DiscoveryProtocol,
-            local_addr=("0.0.0.0", 0),
+            # Any free port, and only for the two seconds of the search
+            local_addr=("0.0.0.0", 0),  # nosec B104
             family=socket.AF_INET,
             allow_broadcast=True,
         )

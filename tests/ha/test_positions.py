@@ -120,7 +120,7 @@ async def test_learning_run(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """Both travel times are measured, and the position is known afterwards."""
-    await setup()
+    entry = await setup()
     cover = entity_id("cover", "iv_01")
     start, finish = (
         entity_id("button", f"iv_01_learn_{name}") for name in ("start", "finish")
@@ -131,7 +131,9 @@ async def test_learning_run(
             await call(hass, "button.press", start)
             assert state_of(hass, cover).state == state
             assert state_of(hass, start).state == "unavailable"
-            await asyncio.sleep(duration)
+            await asyncio.sleep(duration / 2)
+            await refresh(hass, entry)
+            await asyncio.sleep(duration / 2)
             await call(hass, "button.press", finish)
             number = entity_id("number", f"iv_01_{state}_time")
             assert float(state_of(hass, number).state) == pytest.approx(
@@ -247,7 +249,7 @@ async def test_commeo_without_position(
     )
     cover = entity_id("cover", "cm_0000006d")
     await call(hass, "cover.set_cover_position", cover, position=40)
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(1.2)
     # commeo motors stop by themselves
     assert gateway.commands == [("01", "moveTo", 60)]
     assert position_of(hass, cover) == 40

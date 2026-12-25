@@ -17,3 +17,15 @@ known-first-party = ["custom_components", "homeassistant"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]
+
+[tool.mypy]
+python_version = "3.14"
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unreachable = true
+
+# Home Assistant replaces this module with its own one since 2026.9
+[[tool.mypy.overrides]]
+module = "voluptuous"
+follow_imports = "skip"

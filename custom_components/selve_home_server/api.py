@@ -256,22 +256,16 @@ class SelveClient:
         if self._password is not None:
             query["auth"] = self._password
         try:
-            async with (
-                self._lock,
-                self._session.request(
-                    method,
-                    f"http://{self.host}/{path}",
-                    params=query,
-                    json=body,
-                    timeout=REQUEST_TIMEOUT,
-                    allow_redirects=False,
-                ) as response,
-            ):
-                status = response.status
-                text = await _async_read(response)
+            # The lock includes the repetition. Otherwise, a newer command could
+            # get in between, and the repeated one would undo it.
+            async with self._lock:
+                try:
+                    status, text = await self._async_exchange(method, path, query, body)
+                except (aiohttp.ClientError, OSError) as err:
+                    if not (repeat and _was_dropped(err)):
+                        raise
+                    status, text = await self._async_exchange(method, path, query, body)
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as err:
-            if repeat and _was_dropped(err):
-                return await self._async_request(method, path, params, body)
             # "from None", because the original error can contain the URL and with
             # it the password
             raise SelveConnectionError(type(err).__name__) from None
@@ -289,6 +283,24 @@ class SelveClient:
         except SelveError as err:
             # The server could repeat the request, and with it the password
             raise type(err)(self._redact(str(err))[:MAX_TEXT]) from None
+
+    async def _async_exchange(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, str],
+        body: Mapping[str, Any] | None,
+    ) -> tuple[int, str]:
+        """Send one request and return status and text of the answer."""
+        async with self._session.request(
+            method,
+            f"http://{self.host}/{path}",
+            params=query,
+            json=body,
+            timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
+        ) as response:
+            return response.status, await _async_read(response)
 
     def _redact(self, message: str) -> str:
         """Remove the password, also in the forms that a URL or JSON gives it."""

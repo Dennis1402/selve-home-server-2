@@ -22,7 +22,7 @@ from tests.gateway import PASSWORD, Gateway
 
 
 @pytest.fixture
-def client(hass: HomeAssistant, gateway: Gateway) -> SelveClient:
+async def client(hass: HomeAssistant, gateway: Gateway) -> SelveClient:
     """Return a client of the simulated server."""
     return SelveClient(async_get_clientsession(hass), gateway.host, PASSWORD)
 

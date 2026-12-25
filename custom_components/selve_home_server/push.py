@@ -73,7 +73,8 @@ def _create_socket(port: int, group: str | None) -> socket.socket:
     try:
         sock.setblocking(False)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("", port))
+        # Broadcasts only arrive if the socket is not bound to a single address
+        sock.bind(("", port))  # nosec B104
         if group:
             membership = socket.inet_aton(group) + socket.inet_aton("0.0.0.0")
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
@@ -111,7 +112,7 @@ async def async_listen_for_changes(
     host = re.sub(r":[0-9]+$", "", coordinator.client.host)
     try:
         found = await hass.loop.getaddrinfo(host, None, family=socket.AF_INET)
-        address = found[0][4][0]
+        address = str(found[0][4][0])
     except OSError as err:
         _LOGGER.debug("Change notices are off, %s has no IPv4 address: %s", host, err)
         return stop
