@@ -92,8 +92,10 @@ async def run(folder: Path) -> list[str]:
     await gateway.server.close()
     print(log)
 
-    problems = []
     registry = folder / ".storage" / "core.entity_registry"
+    if not registry.exists():
+        return ["Home Assistant did not start"]
+    problems = []
     entities = json.loads(registry.read_text())["data"]["entities"]
     found = {e["unique_id"] for e in entities if e["platform"] == DOMAIN}
     print(f"{len(found)} entities, {gateway.count('GetStates')} updates")

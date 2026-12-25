@@ -1,0 +1,7 @@
+# The workflow pins its actions to fixed versions. This keeps them up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

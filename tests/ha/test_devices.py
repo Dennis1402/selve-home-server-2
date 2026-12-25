@@ -59,9 +59,16 @@ async def test_recognized(  # noqa: PLR0917
     assert attributes.items() <= current.attributes.items()
 
 
-async def test_registry(hass: HomeAssistant, gateway: Gateway, setup: Setup) -> None:
+async def test_registry(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Devices have their names and hang on the server."""
     entry = await setup()
+    # Home Assistant reports the use of deprecated functions like this
+    assert "Detected that custom integration" not in caplog.text
     registry = dr.async_get(hass)
     devices = dr.async_entries_for_config_entry(registry, entry.entry_id)
     names = {device.name for device in devices}
