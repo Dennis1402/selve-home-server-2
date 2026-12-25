@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import SelveClient
+from .api import SelveClient, SelveHostError
 from .const import DOMAIN, MANUFACTURER, MODEL
 from .coordinator import SelveConfigEntry, SelveCoordinator, travel_store
 from .models import DeviceKind, SelveSystem
@@ -26,11 +27,16 @@ PLATFORMS = [
 
 async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bool:
     """Set up a Home Server from a config entry."""
-    client = SelveClient(
-        async_get_clientsession(hass),
-        entry.data[CONF_HOST],
-        entry.data.get(CONF_PASSWORD),
-    )
+    try:
+        client = SelveClient(
+            async_get_clientsession(hass),
+            entry.data[CONF_HOST],
+            entry.data.get(CONF_PASSWORD),
+        )
+    except SelveHostError as err:
+        raise ConfigEntryError(
+            translation_domain=DOMAIN, translation_key="invalid_host"
+        ) from err
     coordinator = SelveCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
 
@@ -78,7 +84,10 @@ def _async_remove_wrong_type(hass: HomeAssistant, entry: SelveConfigEntry) -> No
 
 async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    await entry.runtime_data.async_save_now()
+    return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> None:

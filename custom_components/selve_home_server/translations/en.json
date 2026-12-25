@@ -50,6 +50,7 @@
     "error": {
       "cannot_connect": "The Home Server cannot be reached at this address.",
       "invalid_auth": "The Home Server rejects the password.",
+      "invalid_host": "This is not a valid address. Enter an IP address or a host name, without https.",
       "unexpected_answer": "The device answered, but not as expected: {error}. Check address and password.",
       "unknown": "Unexpected error. The log has the details."
     },
@@ -191,6 +192,9 @@
     "invalid_auth": {
       "message": "The Home Server rejects the password."
     },
+    "invalid_host": {
+      "message": "The saved address is not valid. Change it with \"Reconfigure\"."
+    },
     "learning_needs_end": {
       "message": "Open or close the cover completely before you start a learning run."
     },
@@ -202,6 +206,9 @@
     },
     "update_failed": {
       "message": "The Home Server sent an unexpected answer: {error}"
+    },
+    "wrong_device": {
+      "message": "A different Home Server answers at the saved address."
     }
   }
 }
