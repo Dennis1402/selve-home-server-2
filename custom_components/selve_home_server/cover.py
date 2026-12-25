@@ -226,10 +226,8 @@ class SelveCover(SelveBaseCover):
                 translation_domain=DOMAIN, translation_key="learning_needs_end"
             )
         direction = OPENING if self.is_closed else CLOSING
-        self.async_cancel_plans()
         self._sent_direction = direction
-        await self._async_send(self._movement(direction)[0])
-        self.async_cancel_plans()
+        await self._async_send_instead(self._movement(direction)[0])
         self._learning_started = monotonic()
         self._learning_direction = direction
         # Until the end is reached, nobody knows where the cover is
@@ -289,9 +287,7 @@ class SelveCover(SelveBaseCover):
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop the cover."""
-        self.async_cancel_plans()
-        await self._async_send(CMD_STOP, run_state=RunState.STOPPED)
-        self.async_cancel_plans()
+        await self._async_send_instead(CMD_STOP, run_state=RunState.STOPPED)
         self._finish_estimate()
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
@@ -334,17 +330,36 @@ class SelveCover(SelveBaseCover):
 
     async def _async_run(self, direction: int, target: int | None = None) -> None:
         """Move to the end, or stop at the target after the calculated time."""
-        self.async_cancel_plans()
         self._sent_direction = direction
         command, run_state = self._movement(direction)
-        await self._async_send(command, run_state=run_state)
-        # Another entity may have planned a stop while this command was waiting
-        self.async_cancel_plans()
+        await self._async_send_instead(command, run_state=run_state)
         duration = self._start_estimate(direction, target)
         if target is not None:
             self._cancel_timed_stop = async_call_later(
                 self.hass, duration, self._async_timed_stop
             )
+
+    async def _async_send_instead(self, command: str, **expected: Any) -> None:
+        """Send a command that replaces a planned stop.
+
+        If it fails, the motor is still on its old way, and has to be stopped there.
+        """
+        was_planned = self._cancel_timed_stop is not None
+        self.async_cancel_plans()
+        try:
+            await self._async_send(command, **expected)
+        except HomeAssistantError:
+            if was_planned and self._cancel_timed_stop is None:
+                remaining = self._estimator.remaining(monotonic())
+                if not remaining:
+                    # The motor has already passed its target
+                    self._estimator.set_position(None)
+                self._cancel_timed_stop = async_call_later(
+                    self.hass, remaining, self._async_timed_stop
+                )
+            raise
+        # Another entity may have planned a stop while this command was waiting
+        self.async_cancel_plans()
 
     async def _async_send(
         self, command: str, value: int | None = None, **expected: Any
