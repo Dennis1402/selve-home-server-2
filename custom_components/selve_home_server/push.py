@@ -74,9 +74,10 @@ def _create_socket(port: int, group: str | None) -> socket.socket:
         sock.setblocking(False)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         # Broadcasts only arrive if the socket is not bound to a single address
-        sock.bind(("", port))  # nosec B104
+        sock.bind(("", port))
         if group:
-            membership = socket.inet_aton(group) + socket.inet_aton("0.0.0.0")
+            any_interface = socket.inet_aton("0.0.0.0")  # nosec B104
+            membership = socket.inet_aton(group) + any_interface
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
     except OSError:
         sock.close()
