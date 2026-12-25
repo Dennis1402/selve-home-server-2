@@ -38,7 +38,7 @@ from .api import (
     SelveClient,
     SelveConnectionError,
     SelveError,
-    normalize_host,
+    SelveHostError,
 )
 from .const import (
     CONF_IGNORE_POSITION,
@@ -85,10 +85,10 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Choose a server that was found, or enter its address."""
         if user_input is not None:
-            host = normalize_host(user_input[CONF_HOST])
             password = user_input.get(CONF_PASSWORD, "")
-            if (info := await self._async_check(host, password)) is not None:
-                return await self._async_create(info, host, password)
+            info = await self._async_check(user_input[CONF_HOST], password)
+            if info is not None:
+                return await self._async_create(info, self._host, password)
 
         if self._found is None:
             self._found = await self._async_search()
@@ -120,7 +120,13 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: DhcpServiceInfo
     ) -> ConfigFlowResult:
         """Handle a server seen by DHCP, also when its address has changed."""
-        await self.async_set_unique_id(format_mac(discovery_info.macaddress))
+        entry = await self.async_set_unique_id(format_mac(discovery_info.macaddress))
+        if (
+            entry is not None
+            and entry.data.get(CONF_HOST) != discovery_info.ip
+            and await self._async_still_answers(entry)
+        ):
+            return self.async_abort(reason="already_configured")
         self._abort_if_unique_id_configured(updates={CONF_HOST: discovery_info.ip})
         self._host = discovery_info.ip
         self.context["title_placeholders"] = {
@@ -169,16 +175,17 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
         """Change address or password."""
         entry = self._get_reconfigure_entry()
         if user_input is not None:
-            host = normalize_host(user_input[CONF_HOST])
             # An empty field keeps the password, which is not sent to the browser
             password = user_input.get(CONF_PASSWORD) or entry.data.get(
                 CONF_PASSWORD, ""
             )
-            if (info := await self._async_check(host, password)) is not None:
+            info = await self._async_check(user_input[CONF_HOST], password)
+            if info is not None:
                 await self.async_set_unique_id(info.unique_id)
                 self._abort_if_unique_id_mismatch(reason="wrong_device")
                 return self.async_update_reload_and_abort(
-                    entry, data_updates={CONF_HOST: host, CONF_PASSWORD: password}
+                    entry,
+                    data_updates={CONF_HOST: self._host, CONF_PASSWORD: password},
                 )
         schema = vol.Schema(
             {
@@ -215,13 +222,33 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
             if format_mac(gateway.mac) not in configured
         ]
 
+    async def _async_still_answers(self, entry: SelveConfigEntry) -> bool:
+        """Return True if the server is still at its known address.
+
+        DHCP requests can be forged. Without this check, a single one would send
+        the password to any device in the network.
+        """
+        try:
+            client = SelveClient(
+                async_get_clientsession(self.hass),
+                entry.data[CONF_HOST],
+                entry.data.get(CONF_PASSWORD),
+            )
+            info = await client.async_get_info()
+        except (KeyError, SelveError):
+            return False
+        return info.unique_id == entry.unique_id
+
     async def _async_check(self, host: str, password: str) -> GatewayInfo | None:
         """Test the connection. On failure, keep the reason for the form."""
         self._errors, self._detail = {}, ""
-        client = SelveClient(async_get_clientsession(self.hass), host, password)
         try:
+            client = SelveClient(async_get_clientsession(self.hass), host, password)
+            self._host = client.host
             info = await client.async_get_info()
             await client.async_get_states()
+        except SelveHostError:
+            self._errors[CONF_HOST] = "invalid_host"
         except SelveConnectionError:
             self._errors["base"] = "cannot_connect"
         except SelveAuthError:
