@@ -93,7 +93,10 @@ async def async_listen_for_changes(
     budget = UpdateBudget(monotonic())
 
     async def update() -> None:
-        if budget.use(monotonic()):
+        if coordinator.is_busy:
+            # Try again after the cooldown
+            refresh.async_schedule_call()
+        elif budget.use(monotonic()):
             await coordinator.async_refresh()
 
     refresh: Debouncer[Any] = Debouncer(

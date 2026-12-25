@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import socket
 from time import monotonic
 from unittest.mock import patch
 
 import pytest
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from tests.gateway import Gateway
 
 from .common import Find, Setup, call, position_of, refresh, state_of
+
+COORDINATOR = "custom_components.selve_home_server.coordinator"
 
 
 @pytest.mark.usefixtures("no_gap")
@@ -72,7 +77,7 @@ async def test_interruption_gets_too_long(
     """The last state stays for half a minute, and every interruption counts anew."""
     entry = await setup()
     cover = entity_id("cover", "cm_0000006d")
-    clock = "custom_components.selve_home_server.coordinator.monotonic"
+    clock = f"{COORDINATOR}.monotonic"
     now = monotonic()
     for start in (now, now + 100):
         states = []
@@ -115,7 +120,7 @@ async def test_positions_are_missing_for_a_while(
     )
     for sid in ("01", "03"):
         del gateway.devices[sid]["states"]["position"]
-    clock = "custom_components.selve_home_server.coordinator.monotonic"
+    clock = f"{COORDINATOR}.monotonic"
     now = monotonic()
     for seconds in (0, 299):
         with patch(clock, return_value=now + seconds):
@@ -151,6 +156,133 @@ async def test_missing_position_after_a_movement(
     states["run_state"] = run_state
     await refresh(hass, entry)
     assert position_of(hass, cover) is None
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorten the pause before a command is repeated."""
+    monkeypatch.setattr(f"{COORDINATOR}.REPEAT_DELAY", 0.2)
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize("key", ["cm_0000006d", "group_cm_00000002"])
+async def test_rejected_command_is_repeated(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+) -> None:
+    """A busy server rejects a command, but accepts it a little later (issue 4)."""
+    await setup()
+    gateway.reject_next = 1
+    await call(hass, "cover.close_cover", entity_id("cover", key))
+    sid = "01" if key == "cm_0000006d" else "10"
+    assert gateway.commands == [(sid, "moveDown", None)]
+    assert gateway.count("command") == 2
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("key", "service", "code", "rejected", "sent"),
+    [
+        # Only once
+        ("cm_0000006d", "cover.close_cover", "010000", 2, 2),
+        # Nobody knows what other codes mean
+        ("cm_0000006d", "cover.close_cover", "010002", 1, 1),
+        # A second step would turn the slats twice
+        ("cm_00000070", "cover.open_cover_tilt", "010000", 1, 1),
+        # Positions of iveo motors depend on the moment of the command
+        ("iv_01", "cover.close_cover", "010000", 1, 1),
+    ],
+)
+async def test_rejected_command_fails(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    service: str,
+    code: str,
+    rejected: int,
+    sent: int,
+) -> None:
+    """A command that is not repeated, or rejected again, causes an error."""
+    await setup()
+    gateway.reject_code, gateway.reject_next = code, rejected
+    with pytest.raises(HomeAssistantError, match=code):
+        await call(hass, service, entity_id("cover", key))
+    assert gateway.commands == []
+    assert gateway.count("command") == sent
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize("key", ["cm_0000006d", "group_cm_00000002"])
+async def test_newer_command_wins(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+) -> None:
+    """A rejected command is not repeated into a newer one for the same motor."""
+    await setup()
+    gateway.reject_next = 1
+    old = hass.async_create_task(
+        call(hass, "cover.close_cover", entity_id("cover", key))
+    )
+    await asyncio.sleep(0.1)
+    newer = entity_id("button", "cm_0000006d_go_position_1")
+    await call(hass, "button.press", newer)
+    with pytest.raises(HomeAssistantError):
+        await old
+    assert gateway.commands == [("01", "movetoP1", None)]
+
+
+@pytest.mark.usefixtures("quick")
+async def test_command_for_another_motor_does_not_matter(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Commands for other motors do not stop the repetition."""
+    await setup()
+    gateway.reject_next = 1
+    old = hass.async_create_task(
+        call(hass, "cover.close_cover", entity_id("cover", "cm_0000006d"))
+    )
+    await asyncio.sleep(0.1)
+    other = entity_id("button", "cm_0000006e_go_position_1")
+    await call(hass, "button.press", other)
+    await old
+    assert gateway.commands == [("03", "movetoP1", None), ("01", "moveDown", None)]
+
+
+async def test_slow_server_is_asked_less_often(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Polling during a movement slows down while the server is busy (issue 4)."""
+    monkeypatch.setattr(f"{COORDINATOR}.SLOW_ANSWER", 0.2)
+    entry = await setup()
+    await call(hass, "cover.close_cover", entity_id("cover", "cm_0000006d"))
+    intervals = []
+    for delay in (0, 0.3, 0):
+        gateway.delay = delay
+        await refresh(hass, entry)
+        intervals.append(entry.runtime_data.update_interval.total_seconds())
+    assert intervals == [2, 10, 2]
+
+
+async def test_notice_waits_for_a_busy_server(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A notice does not disturb a busy server, but it does not get lost either."""
+    entry = await setup()
+    before = gateway.count("GetStates")
+    entry.runtime_data._busy_until = monotonic() + 60
+    await notify(hass, b"XC_EVT")
+    for _ in range(3):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+        await hass.async_block_till_done()
+    assert gateway.count("GetStates") == before
+    entry.runtime_data._busy_until = 0
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+    await hass.async_block_till_done()
+    assert gateway.count("GetStates") == before + 1
 
 
 async def test_offline_at_start(

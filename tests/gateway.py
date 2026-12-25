@@ -131,6 +131,9 @@ class Gateway:
         self.new_format = False
         """Answer like firmware 1.14.1, as reported in issue 4."""
         self.mode: str | None = None
+        self.reject_next = 0
+        """Refuse this many commands, as reported in issue 4."""
+        self.reject_code = "010000"
         self.drop_next = 0
         """Close this many connections without an answer."""
         self.delay = 0.0
@@ -223,6 +226,9 @@ class Gateway:
         else:
             body = await request.json()
             assert body["XC_FNC"] == "SendGenericCmd"
+            if self.reject_next:
+                self.reject_next -= 1
+                return web.json_response({"XC_ERR": {"code": self.reject_code}})
             data = body["data"]
             self.commands.append((body["id"], data["cmd"], data.get("value")))
             self._apply(body["id"], data["cmd"], data.get("value"))
