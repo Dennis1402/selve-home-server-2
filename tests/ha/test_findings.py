@@ -194,6 +194,32 @@ async def test_diagnostics_hide_unknown_fields(
     assert "QWxsZSBSb2xsbMOkZGVu" not in text
 
 
+async def test_diagnostics_hide_radio_addresses(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """Placeholders replace the radio addresses, but the parts still match."""
+    gateway.new_format = True
+    entry = await setup(options={"iveo_switches": ["iv_01", "iv_gone"]})
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    text = str(result).lower()
+    for device in gateway.devices.values():
+        address = device["adr"].lower()
+        assert f"_{address}'" not in text
+        assert f"'adr': '{address}'" not in text
+        # The short addresses of iveo look like the ids of the devices
+        assert len(address) < 8 or address not in text
+    assert "gone" not in text
+
+    raw = {item["sid"]: item["adr"] for item in result["raw_states"] if "sid" in item}
+    assert len(set(raw.values())) == 9
+    recognized = result["recognized"]
+    assert len(recognized) == 9
+    assert recognized[f"cm_{raw['03']}"]["position"] == 100
+    assert recognized[f"group_cm_{raw['10']}"]["is_group"]
+    assert recognized[f"iv_{raw['04']}"]["kind"] == "switch"
+    assert result["options"]["iveo_switches"][0] == f"iv_{raw['04']}"
+
+
 async def test_flood_of_notices(
     hass: HomeAssistant, gateway: Gateway, setup: Setup
 ) -> None:

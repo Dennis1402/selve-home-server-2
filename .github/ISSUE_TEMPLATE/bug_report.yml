@@ -30,5 +30,5 @@ body:
       label: Diagnostics / Diagnosedatei
       description: >-
         Devices & services > SELVE Home Server 2 > Download diagnostics.
-        Password, network data and group names are redacted. / Passwort, Netzwerkdaten und
-        Gruppennamen sind geschwärzt.
+        Password, network data, radio addresses and group names are hidden. / Passwort,
+        Netzwerkdaten, Funkadressen und Gruppennamen sind unkenntlich.
