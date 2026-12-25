@@ -253,3 +253,36 @@ async def test_commeo_without_position(
     # commeo motors stop by themselves
     assert gateway.commands == [("01", "moveTo", 60)]
     assert position_of(hass, cover) == 40
+
+
+@pytest.mark.parametrize("service", ["cover.open_cover", "cover.stop_cover"])
+async def test_failed_command_keeps_the_planned_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, service: str
+) -> None:
+    """If a new command fails, the motor still stops at its old target."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, service, cover)
+    gateway.mode = None
+    await asyncio.sleep(0.8)
+    assert names(gateway) == ["moveDown", "stop"]
+    assert position_of(hass, cover) == 40
+
+
+async def test_failed_command_after_the_target(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the failure takes longer than the way, the motor is stopped at once."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=80)
+    gateway.mode, gateway.delay = "http_500", 0.5
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.open_cover", cover)
+    gateway.mode, gateway.delay = None, 0
+    await asyncio.sleep(0.2)
+    assert names(gateway) == ["moveDown", "stop"]
+    assert position_of(hass, cover) is None
