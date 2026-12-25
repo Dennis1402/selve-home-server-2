@@ -5,16 +5,22 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from http import HTTPStatus
+from ipaddress import IPv4Address, IPv6Address, ip_address
 import json
 import logging
+import re
 from typing import Any
+from urllib.parse import quote, quote_plus
 
 import aiohttp
 
+from .const import CMD_STEP_DOWN, CMD_STEP_UP
 from .models import (
+    MAX_TEXT,
     DeviceDetails,
     GatewayInfo,
     SelveSystem,
+    clean_text,
     parse_details,
     parse_gateway_info,
 )
@@ -22,6 +28,12 @@ from .models import (
 _LOGGER = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+# A Home Server with many devices sends less than a tenth of this
+MAX_RESPONSE_SIZE = 1024 * 1024
+MAX_PORT = 65535
+
+# Sending these twice would move the motor twice
+_NOT_REPEATABLE = frozenset({CMD_STEP_UP, CMD_STEP_DOWN})
 
 _SUCCESS = "XC_SUC"
 _ERROR = "XC_ERR"
@@ -30,6 +42,10 @@ _AUTH_HINTS = ("auth", "password", "passwort", "access denied", "unauthorized")
 
 class SelveError(Exception):
     """The Home Server did not do what was asked."""
+
+
+class SelveHostError(SelveError):
+    """The address is not a valid IP address or host name."""
 
 
 class SelveConnectionError(SelveError):
@@ -45,11 +61,61 @@ class SelveResponseError(SelveError):
 
 
 def normalize_host(value: str) -> str:
-    """Reduce user input such as ``http://192.168.1.5/`` to host and port."""
-    host = value.strip()
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    return host.split("/", 1)[0].strip()
+    """Reduce user input such as ``http://192.168.1.5/`` to host and port.
+
+    The result becomes part of a URL that also carries the password. So anything
+    that is not clearly a host is refused, such as ``192.168.1.5@example.com``.
+    """
+    scheme, separator, text = value.strip().rpartition("://")
+    if separator and scheme.lower() != "http":
+        # The local API has no encryption, so do not pretend that it does
+        raise SelveHostError("only http is possible")
+    text = text.split("/", 1)[0].strip()
+    if _is_ipv6(text):
+        return f"[{text}]"
+    match = re.fullmatch(r"(\[[^\[\]]+\]|[^:\[\]]+)(?::([0-9]{1,5}))?", text)
+    if match is None:
+        raise SelveHostError("not an address")
+    host, port = match.groups()
+    if port is not None and not 0 < int(port) <= MAX_PORT:
+        raise SelveHostError("not a port")
+    if not (_is_ipv6(host[1:-1]) if host.startswith("[") else _is_ipv4_or_name(host)):
+        raise SelveHostError("not an address")
+    return text
+
+
+def _is_ipv6(text: str) -> bool:
+    try:
+        return _is_usable(IPv6Address(text)) and re.search(r"[^\w.:%-]", text) is None
+    except ValueError:
+        return False
+
+
+def _is_ipv4_or_name(text: str) -> bool:
+    try:
+        return _is_usable(ip_address(text))
+    except ValueError:
+        pass
+    try:
+        name = text.encode("idna").decode("ascii").removesuffix(".")
+    except UnicodeError:
+        return False
+    labels = name.split(".")
+    # A name that ends in a number, such as "3232235777", is a disguised address
+    return (
+        len(name) <= 253
+        and all(re.fullmatch(r"(?!-)[A-Za-z0-9_-]{1,63}(?<!-)", x) for x in labels)
+        and re.fullmatch(r"[0-9]+|0[xX][0-9A-Fa-f]*", labels[-1]) is None
+    )
+
+
+def _is_usable(address: IPv4Address | IPv6Address) -> bool:
+    """Return True if a single device can have this address."""
+    return not (
+        address.is_unspecified
+        or address.is_multicast
+        or (address.version == 4 and address.is_reserved)
+    )
 
 
 def parse_response(text: str) -> Any:
@@ -79,15 +145,31 @@ def parse_response(text: str) -> Any:
 def _load_json(text: str) -> Any:
     try:
         return json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         raise SelveResponseError("the answer is not valid JSON") from err
 
 
 def _error_from(detail: Any) -> SelveError:
-    message = detail if isinstance(detail, str) else json.dumps(detail)
+    text = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
+    # The client shortens it, after it has removed the password
+    message = clean_text(text, MAX_RESPONSE_SIZE)
     if any(hint in message.lower() for hint in _AUTH_HINTS):
         return SelveAuthError(message)
     return SelveResponseError(message or "unknown error")
+
+
+async def _async_read(response: aiohttp.ClientResponse) -> str:
+    """Return the text of an answer, but do not load more than the limit."""
+    data = bytearray()
+    async for chunk in response.content.iter_chunked(16384):
+        data += chunk
+        if len(data) > MAX_RESPONSE_SIZE:
+            response.close()
+            raise SelveResponseError("the answer is too large")
+    try:
+        return data.decode(response.charset or "utf-8", errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
 
 
 class SelveClient:
@@ -153,6 +235,7 @@ class SelveClient:
             "POST",
             "cmd",
             body={"XC_FNC": "SendGenericCmd", "id": sid, "data": data},
+            repeat=command not in _NOT_REPEATABLE,
         )
 
     async def _async_request(
@@ -161,7 +244,14 @@ class SelveClient:
         path: str,
         params: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
+        repeat: bool = False,
     ) -> Any:
+        """Send a request and return the payload of the answer.
+
+        The server closes idle connections and drops all of them when it restarts.
+        If that hits a command, ``repeat`` sends it once more. aiohttp does the
+        same for GET requests by itself.
+        """
         query = dict(params or {})
         if self._password is not None:
             query["auth"] = self._password
@@ -178,8 +268,10 @@ class SelveClient:
                 ) as response,
             ):
                 status = response.status
-                text = await response.text(errors="replace")
+                text = await _async_read(response)
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as err:
+            if repeat and _was_dropped(err):
+                return await self._async_request(method, path, params, body)
             # "from None", because the original error can contain the URL and with
             # it the password
             raise SelveConnectionError(type(err).__name__) from None
@@ -192,4 +284,24 @@ class SelveClient:
             # The API documentation does not describe the answer to a command
             _LOGGER.debug("Command was acknowledged without an answer")
             return {}
-        return parse_response(text)
+        try:
+            return parse_response(text)
+        except SelveError as err:
+            # The server could repeat the request, and with it the password
+            raise type(err)(self._redact(str(err))[:MAX_TEXT]) from None
+
+    def _redact(self, message: str) -> str:
+        """Remove the password, also in the forms that a URL or JSON gives it."""
+        if (secret := self._password) is None:
+            return message
+        forms = {secret, quote(secret), quote_plus(secret), json.dumps(secret)[1:-1]}
+        for form in sorted(forms, key=len, reverse=True):
+            message = message.replace(form, "***")
+        return message
+
+
+def _was_dropped(err: Exception) -> bool:
+    """Return True if the server closed the connection instead of answering."""
+    return isinstance(
+        err, (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError, ConnectionError)
+    ) and not isinstance(err, aiohttp.ClientConnectorError)

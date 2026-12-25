@@ -1,5 +1,8 @@
 """Test the parser with the examples from SELVE's API documentation."""
 
+from random import Random
+from typing import Any
+
 import pytest
 
 from custom_components.selve_home_server.api import (
@@ -13,6 +16,7 @@ from custom_components.selve_home_server.models import (
     LightState,
     RunState,
     parse_details,
+    parse_gateway_info,
     parse_states,
 )
 from custom_components.selve_home_server.travel import (
@@ -137,3 +141,99 @@ def test_travel_estimate() -> None:
     assert estimator.position(33) == pytest.approx(70)
     estimator.stop(34)
     assert estimator.position(99) == pytest.approx(60)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("dGVzdA==", "test"),
+        ("S8O8Y2hl", "Küche"),
+        ("Küche", "Küche"),
+        ("Alle Rollladen", "Alle Rollladen"),
+        ("", None),
+        (None, None),
+        ("a\nb" + "c" * 500, "a b" + "c" * 97),
+    ],
+)
+def test_group_names(name: str | None, expected: str | None) -> None:
+    """Group names are read with and without base64."""
+    devices = parse_states([{**GROUP, "name": name}])
+    assert devices["group_cm_00000002"].name == expected
+
+
+def test_unknown_devices() -> None:
+    """Unknown devices are skipped, and unknown profiles get the closest kind."""
+    devices = parse_states(
+        [
+            {"type": "HM", "sid": "20", "adr": "78E53C"},
+            {"type": "NEW", "sid": "21", "adr": "1"},
+            {"sid": "22"},
+            {**GROUP, "deviceType": "07", "adr": "3"},
+            {**GROUP, "sys": "HM", "adr": "4"},
+            {**SHUTTER, "eType": "9", "adr": "5"},
+            {**PLUG, "eType": "25", "adr": "6"},
+            None,
+            "text",
+            [],
+        ]
+    )
+    assert {key: device.kind for key, device in devices.items()} == {
+        "cm_5": DeviceKind.COVER,
+        "cm_6": DeviceKind.SWITCH,
+    }
+
+
+def test_incomplete_devices() -> None:
+    """Missing or senseless values do not cost the device."""
+    devices = parse_states(
+        [
+            {"type": "CM", "sid": "1", "adr": "1"},
+            {**SHUTTER, "adr": "2", "states": None},
+            {**SHUTTER, "adr": "3", "states": {"position": "250", "run_state": "7"}},
+            {**SENSOR, "adr": "4", "states": {"temp_state": "1", "temp": "nan"}},
+        ]
+    )
+    assert len(devices) == 4
+    assert devices["cm_3"].position is None
+    assert devices["cm_3"].run_state is None
+    readings = devices["cm_4"].readings
+    assert readings is not None
+    assert readings.temperature is None
+
+
+@pytest.mark.parametrize("start", [0, -5, 99999999999999, "x", None, "1e300"])
+def test_senseless_start(start: object) -> None:
+    """A senseless start time is no start time."""
+    info = parse_gateway_info({"mac": "40-66-7a-00-89-2c", "start": start})
+    assert info is not None
+    assert info.started is None
+
+
+def test_random_answers() -> None:
+    """No combination of values makes the parser fail."""
+    values: list[Any] = [
+        *(None, "", 0, 1, -1, 1.5, True, "-", "0", "1", "2", "9" * 400, "1e400"),
+        *("zz", "ä", "\x00", [], {}, [1], {"a": 1}, "CM", "IV", "open", "nan"),
+    ]
+    keys = (
+        "type",
+        "sid",
+        "adr",
+        "sys",
+        "deviceType",
+        "eType",
+        "group",
+        "name",
+        "state",
+    )
+    states = ("run_state", "position", "state", "flags", "timeout", "wind_state")
+    states += ("rain_state", "temp_state", "light_state", "temp", "wind", "s1")
+    random = Random(1)
+    for _ in range(20_000):
+        raw = {key: random.choice(values) for key in keys if random.random() < 0.8}
+        raw["type"] = random.choice(["CM", "IV", "SGROUP", raw.get("type")])
+        raw["states"] = {key: random.choice(values) for key in states}
+        raw["info"] = raw["config"] = random.choice([raw["states"], None, []])
+        parse_states([raw])
+        parse_details(raw)
+        parse_gateway_info(raw)
