@@ -6,7 +6,7 @@ English | [Deutsch](README.de.md)
 
 Connects the SELVE Home Server 2 to Home Assistant over the local network, without cloud and without MQTT. It is based on [SELVE's API documentation](https://www.selve.de/service-downloads/software/).
 
-> **Beta:** iveo is in use with a real Home Server (firmware 1.13.6). commeo has only been tested against a simulation that follows SELVE's documentation. Feedback is welcome.
+> **Beta:** iveo is in use with a real Home Server (firmware 1.13.6). A user has confirmed commeo roller shutters and their groups with firmware 1.14.1. All other commeo devices have only been tested against a simulation that follows SELVE's documentation. Feedback is welcome.
 
 This is a private project and not an official product of SELVE.
 

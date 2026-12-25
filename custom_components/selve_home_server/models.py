@@ -362,10 +362,16 @@ def _parse_group(key: str, raw: Mapping[str, Any]) -> SelveDevice | None:
     )
 
 
+def _parse_group_sids(raw: Mapping[str, Any]) -> frozenset[str]:
+    """Return the ids of all groups of a device, which are joined like ``0C0D``."""
+    return frozenset(re.findall(r"[0-9A-Fa-f]{2}", str(raw.get("group") or "")))
+
+
 def _parse_commeo(
     key: str, raw: Mapping[str, Any], details: DeviceDetails
 ) -> SelveDevice | None:
-    states = raw.get("states")
+    # Firmware 1.14 sends "state" instead of the documented "states"
+    states = raw.get("states") or raw.get("state")
     if not isinstance(states, Mapping):
         states = {}
     bits = parse_flags(states.get("flags"))
@@ -383,7 +389,7 @@ def _parse_commeo(
         "firmware": details.firmware,
         "hardware": details.hardware,
         "flags": flags,
-        "group_sids": frozenset(re.findall(r"\w+", str(raw.get("group") or ""))),
+        "group_sids": _parse_group_sids(raw),
     }
 
     if is_sensor:
@@ -435,7 +441,7 @@ def _parse_iveo(
         name=details.name,
         firmware=details.firmware,
         profile=details.profile,
-        group_sids=frozenset(re.findall(r"\w+", str(raw.get("group") or ""))),
+        group_sids=_parse_group_sids(raw),
         reported_closed=reported.get(str(raw.get("state") or "").strip().lower()),
     )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import textwrap
 from typing import Any
 
 from aiohttp import web
@@ -93,6 +94,21 @@ NAMES = {
 }
 
 
+def _new_format(device: dict[str, Any]) -> dict[str, Any]:
+    """Return a commeo device like firmware 1.14.1 does."""
+    if device["type"] != "CM":
+        return device
+    changed = {key: value for key, value in device.items() if key != "states"}
+    changed["state"] = {
+        key: int(value) if key in ("position", "run_state", "timeout") else value
+        for key, value in device["states"].items()
+    }
+    if "position" in changed["state"]:
+        current = 100 - changed["state"]["position"]
+        changed["state"].update(current=current, target=current)
+    return changed
+
+
 class Gateway:
     """The simulated server. ``mode`` makes it misbehave."""
 
@@ -112,6 +128,8 @@ class Gateway:
             "future_token": "token-of-new-firmware",
             "rssi": -61,
         }
+        self.new_format = False
+        """Answer like firmware 1.14.1, as reported in issue 4."""
         self.mode: str | None = None
         self.drop_next = 0
         """Close this many connections without an answer."""
@@ -185,6 +203,8 @@ class Gateway:
             result = self.info
         elif name == "GetStates":
             result = list(self.devices.values())
+            if self.new_format:
+                result = [_new_format(device) for device in result]
         elif name == "GetConfig":
             entry = NAMES.get(request.query["adr"])
             if entry is None or request.query["type"] != "CM":
@@ -205,7 +225,11 @@ class Gateway:
         return web.json_response({"XC_SUC": result})
 
     def _apply(self, sid: str, command: str, value: int | None) -> None:
-        members = [k for k, d in self.devices.items() if d.get("group") == sid]
+        members = [
+            key
+            for key, device in self.devices.items()
+            if sid in textwrap.wrap(device.get("group", ""), 2)
+        ]
         for key in members or [sid]:
             device = self.devices[key]
             if device["type"] == "IV":

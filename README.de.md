@@ -6,7 +6,7 @@
 
 Bindet den SELVE Home Server 2 lokal in Home Assistant ein, ohne Cloud und ohne MQTT. Grundlage ist die [API-Dokumentation von SELVE](https://www.selve.de/service-downloads/software/).
 
-> **Beta:** iveo läuft mit einem echten Home Server (Firmware 1.13.6). commeo ist bisher nur gegen eine Simulation nach der SELVE-Dokumentation getestet. Rückmeldungen sind willkommen.
+> **Beta:** iveo läuft mit einem echten Home Server (Firmware 1.13.6). commeo-Rollläden und ihre Gruppen hat ein Nutzer mit Firmware 1.14.1 bestätigt. Alle anderen commeo-Geräte sind bisher nur gegen eine Simulation nach der SELVE-Dokumentation getestet. Rückmeldungen sind willkommen.
 
 Dies ist ein privates Projekt und kein offizielles Produkt von SELVE.
 

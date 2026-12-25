@@ -237,3 +237,52 @@ def test_random_answers() -> None:
         parse_states([raw])
         parse_details(raw)
         parse_gateway_info(raw)
+
+
+def test_firmware_1_14() -> None:
+    """Firmware 1.14.1 differs from the documentation (issue 4)."""
+    device = parse_states(
+        [
+            {
+                "type": "CM",
+                "sid": "08",
+                "adr": "00012345",
+                "cid": "00",
+                "deviceType": "00",
+                "eType": "5",
+                "state": {
+                    "position": 43,
+                    "run_state": 0,
+                    "current": 57,
+                    "target": 57,
+                    "flags": "0000",
+                    "timeout": 0,
+                },
+                "group": "0C0D",
+            }
+        ]
+    )["cm_00012345"]
+    assert device.kind is DeviceKind.COVER
+    assert device.position == 43
+    assert device.run_state is RunState.STOPPED
+    assert device.group_sids == {"0C", "0D"}
+
+
+@pytest.mark.parametrize(
+    ("group", "expected"),
+    [
+        ("0A", {"0A"}),
+        ("0C0D", {"0C", "0D"}),
+        ("0C,0D", {"0C", "0D"}),
+        ("0C 0D 1F", {"0C", "0D", "1F"}),
+        (["0C", "0D"], {"0C", "0D"}),
+        (10, {"10"}),
+        ("", set()),
+        (None, set()),
+    ],
+)
+def test_groups_of_a_device(group: object, expected: set[str]) -> None:
+    """A device can be in several groups, for commeo and for iveo."""
+    iveo = {"type": "IV", "sid": "04", "adr": "01", "state": "open"}
+    devices = parse_states([{**SHUTTER, "group": group}, {**iveo, "group": group}])
+    assert [device.group_sids for device in devices.values()] == [expected] * 2
