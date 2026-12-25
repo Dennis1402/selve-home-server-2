@@ -1,0 +1,288 @@
+"""Test positions of iveo motors, which are calculated from the travel time.
+
+The travel times are one second, so the tests run in real time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from tests.gateway import Gateway
+
+from .common import Find, Setup, call, position_of, refresh, state_of
+
+FAST: dict[str, Any] = {"iv_01": {"opening": 1.0, "closing": 1.0, "position": 100}}
+
+
+def names(gateway: Gateway) -> list[str]:
+    """Return the commands without their details."""
+    return [command for _, command, _ in gateway.commands]
+
+
+async def test_position(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The motor is stopped at the right moment, from both directions."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    assert position_of(hass, cover) == 100
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    assert state_of(hass, cover).state == "closing"
+    await asyncio.sleep(0.8)
+    assert (position_of(hass, cover), state_of(hass, cover).state) == (40, "open")
+    await call(hass, "cover.close_cover", cover)
+    await asyncio.sleep(1.2)
+    assert (position_of(hass, cover), state_of(hass, cover).state) == (0, "closed")
+    await call(hass, "cover.set_cover_position", cover, position=50)
+    await asyncio.sleep(0.7)
+    assert position_of(hass, cover) == 50
+    assert names(gateway) == ["moveDown", "stop", "moveDown", "moveUp", "stop"]
+
+
+async def test_stop_during_movement(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A stop by hand keeps the position, and no planned stop follows."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=0)
+    await asyncio.sleep(0.5)
+    await call(hass, "cover.stop_cover", cover)
+    assert position_of(hass, cover) == pytest.approx(50, abs=12)
+    await asyncio.sleep(0.8)
+    assert names(gateway) == ["moveDown", "stop"]
+
+
+async def test_no_position_without_times(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Without travel times, there is no position. The end positions are known."""
+    await setup()
+    cover = entity_id("cover", "iv_01")
+    assert position_of(hass, cover) is None
+    assert state_of(hass, cover).state == "open"
+    for direction in ("opening", "closing"):
+        number = entity_id("number", f"iv_01_{direction}_time")
+        await call(hass, "number.set_value", number, value=20)
+    # The server knows that it is open, so no full run is needed
+    assert position_of(hass, cover) == 100
+
+
+async def test_moved_with_the_selve_app(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A new end position on the server is taken over."""
+    entry = await setup(FAST)
+    gateway.devices["04"]["state"] = "closed"
+    await refresh(hass, entry)
+    assert position_of(hass, entity_id("cover", "iv_01")) == 0
+    gateway.devices["04"]["state"] = "?"
+    await refresh(hass, entry)
+    assert position_of(hass, entity_id("cover", "iv_01")) == 0
+
+
+async def test_own_positions(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Positions 1 and 2 are remembered by Home Assistant."""
+    entry = await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.sleep(0.8)
+    sent = len(gateway.commands)
+    await call(hass, "button.press", entity_id("button", "iv_01_save_position_1"))
+    assert len(gateway.commands) == sent
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await call(hass, "cover.open_cover", cover)
+    await asyncio.sleep(0.8)
+    await call(hass, "button.press", entity_id("button", "iv_01_go_position_1"))
+    await asyncio.sleep(0.8)
+    assert position_of(hass, cover) == 40
+    # Nothing is saved as position 2, so the motor uses its own
+    await call(hass, "button.press", entity_id("button", "iv_01_go_position_2"))
+    assert names(gateway)[-1] == "movetoP2"
+    assert position_of(hass, cover) is None
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "cover.set_cover_position", cover, position=10)
+    await call(hass, "cover.open_cover", cover)
+    await asyncio.sleep(1.2)
+    assert position_of(hass, cover) == 100
+
+
+async def test_learning_run(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Both travel times are measured, and the position is known afterwards."""
+    entry = await setup()
+    cover = entity_id("cover", "iv_01")
+    start, finish = (
+        entity_id("button", f"iv_01_learn_{name}") for name in ("start", "finish")
+    )
+    assert state_of(hass, finish).state == "unavailable"
+    with patch("custom_components.selve_home_server.cover.MIN_TRAVEL_TIME", 0.1):
+        for state, duration in (("closing", 0.4), ("opening", 0.7)):
+            await call(hass, "button.press", start)
+            assert state_of(hass, cover).state == state
+            assert state_of(hass, start).state == "unavailable"
+            await asyncio.sleep(duration / 2)
+            await refresh(hass, entry)
+            await asyncio.sleep(duration / 2)
+            await call(hass, "button.press", finish)
+            number = entity_id("number", f"iv_01_{state}_time")
+            assert float(state_of(hass, number).state) == pytest.approx(
+                duration, abs=0.15
+            )
+    assert names(gateway) == ["moveDown", "moveUp"]
+    assert position_of(hass, cover) == 100
+
+
+async def test_learning_run_ends_with_other_command(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Any other command ends the learning run without a result."""
+    await setup()
+    await call(hass, "button.press", entity_id("button", "iv_01_learn_start"))
+    await call(hass, "cover.stop_cover", entity_id("cover", "iv_01"))
+    finish = entity_id("button", "iv_01_learn_finish")
+    assert state_of(hass, finish).state == "unavailable"
+    number = entity_id("number", "iv_01_closing_time")
+    assert float(state_of(hass, number).state) == 0
+
+
+async def test_group_moves_its_members(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """One command moves the group, and its members follow the movement."""
+    gateway.devices["04"]["group"] = "11"
+    gateway.devices["11"] = {
+        "type": "SGROUP",
+        "sid": "11",
+        "adr": "0000000A",
+        "sys": "IV",
+        "deviceType": "02",
+        "name": "QWxsZQ==",
+    }
+    await setup(FAST)
+    group, cover = entity_id("cover", "group_iv_0000000a"), entity_id("cover", "iv_01")
+    # The planned stop of the member must not hit the movement of the group
+    await call(hass, "cover.set_cover_position", cover, position=20)
+    await call(hass, "cover.close_cover", group)
+    assert state_of(hass, cover).state == "closing"
+    await asyncio.sleep(1.2)
+    assert gateway.commands[1:] == [("11", "moveDown", None)]
+    assert position_of(hass, cover) == position_of(hass, group) == 0
+
+
+async def test_stop_fails_once(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed stop is repeated, and the position is unknown afterwards."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=60)
+    # The client repeats a dropped command by itself, so drop it twice
+    gateway.drop_next = 2
+    await asyncio.sleep(0.8)
+    assert names(gateway) == ["moveDown", "stop"]
+    assert position_of(hass, cover) is None
+    assert "was not stopped in time" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+async def test_late_stop_does_not_hit_a_new_command(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If a stop fails, it is not repeated into a newer movement."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=80)
+    gateway.delay, gateway.drop_next = 0.2, 2
+    await asyncio.sleep(0.3)
+    await call(hass, "cover.open_cover", cover)
+    await asyncio.sleep(1)
+    assert names(gateway) == ["moveDown", "moveUp"]
+
+
+async def test_reload_before_planned_stop(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Nobody stops the motor after a reload, so its position is unknown."""
+    entry = await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert position_of(hass, cover) is None
+
+
+async def test_failed_command_changes_nothing(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the motor did not start, the position stays."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.close_cover", cover)
+    await asyncio.sleep(0.3)
+    assert position_of(hass, cover) == 100
+
+
+async def test_commeo_without_position(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the option is on, commeo positions are calculated as well."""
+    await setup(
+        {"cm_0000006d": {"opening": 1.0, "closing": 1.0, "position": 100}},
+        options={"ignore_position": True},
+    )
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.sleep(1.2)
+    # commeo motors stop by themselves
+    assert gateway.commands == [("01", "moveTo", 60)]
+    assert position_of(hass, cover) == 40
+
+
+@pytest.mark.parametrize("service", ["cover.open_cover", "cover.stop_cover"])
+async def test_failed_command_keeps_the_planned_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, service: str
+) -> None:
+    """If a new command fails, the motor still stops at its old target."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, service, cover)
+    gateway.mode = None
+    await asyncio.sleep(0.8)
+    assert names(gateway) == ["moveDown", "stop"]
+    assert position_of(hass, cover) == 40
+
+
+async def test_failed_command_after_the_target(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the failure takes longer than the way, the motor is stopped at once."""
+    await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=80)
+    gateway.mode, gateway.delay = "http_500", 0.5
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.open_cover", cover)
+    gateway.mode, gateway.delay = None, 0
+    await asyncio.sleep(0.2)
+    assert names(gateway) == ["moveDown", "stop"]
+    assert position_of(hass, cover) is None

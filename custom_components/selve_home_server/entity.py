@@ -59,13 +59,23 @@ def async_add_devices(
 ) -> None:
     """Add entities for all devices, now and when new ones are taught in."""
     coordinator = entry.runtime_data
-    known: set[str] = set()
+    known: dict[str, frozenset[str]] = {}
+    added: set[str | None] = set()
 
     @callback
     def add_new() -> None:
-        new = [d for key, d in coordinator.data.devices.items() if key not in known]
-        known.update(device.key for device in new)
-        if entities := [e for device in new for e in create(coordinator, device)]:
+        entities: list[Entity] = []
+        for key, device in coordinator.data.devices.items():
+            # A sensor without contact has no values at first
+            values = device.readings.available if device.readings else frozenset()
+            if key in known and values <= known[key]:
+                continue
+            known[key] = values | known.get(key, frozenset())
+            entities += [
+                e for e in create(coordinator, device) if e.unique_id not in added
+            ]
+            added.update(entity.unique_id for entity in entities)
+        if entities:
             async_add_entities(entities)
 
     add_new()

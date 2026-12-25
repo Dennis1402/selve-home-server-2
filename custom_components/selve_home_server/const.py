@@ -23,6 +23,8 @@ MAX_SCAN_INTERVAL: Final = 300
 FAST_SCAN_INTERVAL: Final = timedelta(seconds=2)
 FAST_SCAN_WINDOW: Final = 10.0
 GATEWAY_INFO_INTERVAL: Final = 300.0
+# While the server does not answer, the interval doubles up to this many seconds
+MAX_RETRY_INTERVAL: Final = 60
 
 # Seconds. Anything outside is no travel time of a real motor.
 MIN_TRAVEL_TIME: Final = 3

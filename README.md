@@ -99,13 +99,21 @@ These positions only exist in Home Assistant, not for hand-held transmitters. If
 ## Known limitations
 
 - The API does not describe Homematic IP devices on the Home Server. They are skipped.
-- The API sends the password unencrypted in the local network. The integration cannot change that, so use a password that you use nowhere else.
 - The network search and change notices over UDP (ports 1901 and 1902) are not part of SELVE's documentation. If they do not work, the IP address and polling are enough.
+- While the Home Server does not answer, the integration asks less and less often, at most every 60 seconds. After a restart, the devices can take that long to come back.
+
+## Security
+
+- **Password:** The API of the Home Server has no encryption. The password travels as plain text with every request, and anyone who can read the traffic in your network can read it. The integration cannot change that. Use a password that you use nowhere else.
+- **Network:** Do not make the Home Server reachable from the internet, for example with a port forwarding. If you have a separate network for smart home devices, it belongs there, together with a rule that lets Home Assistant reach it.
+- **Storage:** Like every integration, this one keeps the password in the configuration of Home Assistant, and so in its backups. Encrypt your backups.
+- **UDP:** Home Assistant listens on ports 1901 and 1902 for change notices. A notice only causes an earlier update, and only a limited number of them count.
+- The password never appears in the log or in diagnostics. There are no connections to a cloud and no telemetry.
 
 ## Troubleshooting
 
-- **A device is missing or recognized wrongly:** Go to **Devices & services > SELVE Home Server 2 > Download diagnostics** and attach the file to an [issue](https://github.com/Dennis1402/selve-home-server-2/issues). It contains the raw data of all devices. Password and network data are redacted.
-- **New IP address:** The integration takes it over as soon as Home Assistant sees it through DHCP. Otherwise, use **Reconfigure**.
+- **A device is missing or recognized wrongly:** Go to **Devices & services > SELVE Home Server 2 > Download diagnostics** and attach the file to an [issue](https://github.com/Dennis1402/selve-home-server-2/issues). It contains the raw data of all devices, including their radio addresses. Password, network data and group names are redacted.
+- **New IP address:** The integration takes it over as soon as Home Assistant sees it through DHCP and the old address no longer answers. Otherwise, use **Reconfigure**.
 
 ## Removal
 
@@ -113,7 +121,15 @@ Delete the entry under **Devices & services** and remove the integration in the 
 
 ## Development
 
-`tests/test_models.py` checks the parser with the examples from SELVE's documentation. Run it with `python -m pytest` in an environment that has Home Assistant installed.
+The tests run against a simulated Home Server (`tests/gateway.py`) that follows SELVE's documentation.
+
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `python -m pytest` | Parser, addresses and UDP | `homeassistant` |
+| `python -m pytest` | Also all devices, positions and failures inside Home Assistant (`tests/ha`) | `pytest-homeassistant-custom-component` |
+| `python -m tests.smoke` | Starts a complete Home Assistant with the integration | `homeassistant` in a virtual environment |
+
+GitHub runs all of them on every push and pull request, together with hassfest, Ruff, mypy, Bandit and pip-audit.
 
 ## License
 

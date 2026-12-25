@@ -6,9 +6,9 @@ This module has no dependency on Home Assistant, so it can be tested on its own.
 from __future__ import annotations
 
 import base64
-import binascii
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+import contextlib
+from dataclasses import dataclass, field, fields
 from enum import IntEnum, IntFlag, StrEnum
 import re
 from typing import Any
@@ -94,6 +94,11 @@ class DeviceFlags(IntFlag):
 
 NO_FLAGS = DeviceFlags(0)
 
+# Limits for texts of the server, which end up in names, messages and the log
+MAX_TEXT = 100
+# Last second of the year 9999, the end of what datetime can represent
+MAX_TIMESTAMP = 253402300799
+
 
 class SensorFlags(IntFlag):
     """Bits of the ``flags`` field of sensors, which differ from actuators."""
@@ -127,6 +132,15 @@ class SensorReadings:
     rain: bool | None = None
     wind_alarm: bool | None = None
     battery_low: bool = False
+
+    @property
+    def available(self) -> frozenset[str]:
+        """Return the names of the values that exist."""
+        return frozenset(
+            entry.name
+            for entry in fields(self)
+            if getattr(self, entry.name) is not None
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -201,6 +215,12 @@ class GatewayInfo:
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
 
+def clean_text(value: Any, limit: int = MAX_TEXT) -> str:
+    """Return a text of the server without line breaks and control characters."""
+    text = "" if value is None else str(value)
+    return "".join(c if c.isprintable() else " " for c in text).strip()[:limit]
+
+
 def to_int(value: Any) -> int | None:
     """Convert a value of the API to int. ``"-"`` and garbage become None."""
     number = to_float(value)
@@ -232,10 +252,10 @@ def decode_group_name(value: Any) -> str | None:
     if not value:
         return None
     text = str(value).strip()
-    try:
-        return base64.b64decode(text, validate=True).decode("utf-8").strip() or None
-    except (binascii.Error, UnicodeDecodeError):
-        return text or None
+    # ValueError covers wrong base64, wrong UTF-8, and names with umlauts
+    with contextlib.suppress(ValueError):
+        text = base64.b64decode(text, validate=True).decode("utf-8")
+    return clean_text(text) or None
 
 
 def device_key(raw: Mapping[str, Any]) -> str | None:
@@ -264,13 +284,13 @@ def parse_details(raw: Mapping[str, Any]) -> DeviceDetails:
             node = node.get(part) if isinstance(node, Mapping) else None
         return node if isinstance(node, Mapping) else {}
 
-    name = str(section("info", "configurable").get("name") or "").strip()
-    firmware = str(section("config", "not_configurable").get("firmware") or "").strip()
+    name = clean_text(section("info", "configurable").get("name"))
+    firmware = clean_text(section("config", "not_configurable").get("firmware"))
     return DeviceDetails(
         name=name or None,
         firmware=firmware or None,
         profile=to_int(section("config", "configurable").get("type")),
-        hardware=str(section("config", "not_configurable").get("dev") or "") or None,
+        hardware=clean_text(section("config", "not_configurable").get("dev")) or None,
     )
 
 
@@ -282,14 +302,15 @@ def parse_gateway_info(raw: Mapping[str, Any]) -> GatewayInfo | None:
     )
     if not (identity := unique_id or str(raw.get("sid") or "").strip()):
         return None
+    started = to_int(raw.get("start"))
     return GatewayInfo(
         unique_id=identity,
-        name=str(raw.get("name") or "").strip() or "SELVE Home Server 2",
+        name=clean_text(raw.get("name")) or "SELVE Home Server 2",
         mac=unique_id,
-        firmware=str(raw.get("msv") or "").strip() or None,
-        hardware=str(raw.get("hwv") or "").strip() or None,
+        firmware=clean_text(raw.get("msv")) or None,
+        hardware=clean_text(raw.get("hwv")) or None,
         rssi=to_int(raw.get("rssi")),
-        started=to_int(raw.get("start")),
+        started=started if started and 0 < started <= MAX_TIMESTAMP else None,
         raw=raw,
     )
 

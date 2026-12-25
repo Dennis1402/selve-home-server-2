@@ -14,7 +14,10 @@ jobs:
   hassfest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Follows Home Assistant on purpose, to notice new rules early
       - uses: home-assistant/actions/hassfest@master
 
   marketplace:
@@ -24,13 +27,80 @@ jobs:
         with:
           category: integration
 
+  # The whole integration inside Home Assistant, against a simulated Home Server
   tests:
+    name: tests (Home Assistant ${{ matrix.version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version, and the newest one with test helpers
+        version: ["2026.8", "2026.10"]
+    env:
+      VERSION: ${{ matrix.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
-      - run: pip install homeassistant pytest ruff
+      - name: Install Home Assistant and its test helpers
+        run: |
+          pip install uv
+          uv pip install --system "homeassistant==$VERSION.*"
+          constraints=$(python -c "import homeassistant as h; print(h.__path__[0])")/package_constraints.txt
+          uv pip install --system --constraint "$constraints" \
+            "homeassistant==$VERSION.*" pytest-homeassistant-custom-component pytest-cov
+      - run: python -m pytest --cov=custom_components --cov-report=term-missing
+
+  # Everything that needs no test helpers, with the newest Home Assistant
+  quality:
+    name: quality (newest Home Assistant)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - run: |
+          pip install uv
+          uv pip install --system homeassistant pytest ruff mypy bandit pip-audit
+          uv pip list --system | grep -E "^homeassistant "
       - run: ruff check custom_components tests
+        if: always()
+      - run: ruff format --check custom_components tests
+        if: always()
+      - run: mypy custom_components
+        if: always()
+      - run: bandit --recursive --quiet custom_components
+        if: always()
+      - name: pip-audit of the packages that the integration needs
+        if: always()
+        run: |
+          python -c "import json; print('\n'.join(json.load(open('custom_components/selve_home_server/manifest.json'))['requirements']))" > needed.txt
+          pip-audit --requirement needed.txt
       - run: python -m pytest
+        if: always()
+
+  # A complete Home Assistant in its newest version, without test helpers
+  start:
+    name: start (newest Home Assistant)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - run: |
+          pip install uv
+          uv venv
+          uv pip install homeassistant
+      - run: .venv/bin/python -m tests.smoke

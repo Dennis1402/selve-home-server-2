@@ -50,6 +50,7 @@
     "error": {
       "cannot_connect": "Der Home Server ist unter dieser Adresse nicht erreichbar.",
       "invalid_auth": "Der Home Server lehnt das Passwort ab.",
+      "invalid_host": "Das ist keine gültige Adresse. Gib eine IP-Adresse oder einen Hostnamen ein, ohne https.",
       "unexpected_answer": "Das Gerät hat geantwortet, aber nicht wie erwartet: {error}. Prüfe Adresse und Passwort.",
       "unknown": "Unerwarteter Fehler. Details stehen im Protokoll."
     },
@@ -191,6 +192,9 @@
     "invalid_auth": {
       "message": "Der Home Server lehnt das Passwort ab."
     },
+    "invalid_host": {
+      "message": "Die gespeicherte Adresse ist ungültig. Ändere sie über „Neu konfigurieren“."
+    },
     "learning_needs_end": {
       "message": "Fahre den Rollladen vor der Lernfahrt einmal ganz auf oder ganz zu."
     },
@@ -202,6 +206,9 @@
     },
     "update_failed": {
       "message": "Der Home Server hat unerwartet geantwortet: {error}"
+    },
+    "wrong_device": {
+      "message": "Unter der gespeicherten Adresse antwortet ein anderer Home Server."
     }
   }
 }

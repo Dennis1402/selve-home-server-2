@@ -99,13 +99,21 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Hom
 ## Bekannte Grenzen
 
 - Homematic-IP-Geräte am Home Server beschreibt die API nicht. Sie werden übersprungen.
-- Die API überträgt das Passwort unverschlüsselt im lokalen Netz. Das lässt sich in der Integration nicht ändern. Verwende ein eigenes Passwort dafür.
 - Netzwerksuche und Änderungsmeldungen per UDP (Ports 1901 und 1902) stehen nicht in der SELVE-Dokumentation. Klappen sie nicht, reichen IP-Adresse und Abfrage.
+- Solange der Home Server nicht antwortet, fragt die Integration immer seltener nach, höchstens alle 60 Sekunden. Nach einem Neustart kann es so lange dauern, bis die Geräte wieder da sind.
+
+## Sicherheit
+
+- **Passwort:** Die API des Home Servers kennt keine Verschlüsselung. Das Passwort wird bei jeder Anfrage im Klartext übertragen, und wer den Verkehr in deinem Netz mitlesen kann, kann es lesen. Das lässt sich in der Integration nicht ändern. Verwende ein Passwort, das du sonst nirgends benutzt.
+- **Netzwerk:** Mach den Home Server nicht aus dem Internet erreichbar, zum Beispiel über eine Portfreigabe. Wenn du ein eigenes Netz für Smart-Home-Geräte hast, gehört er dorthin, zusammen mit einer Regel, die Home Assistant den Zugriff erlaubt.
+- **Speicherung:** Wie jede Integration legt auch diese das Passwort in der Konfiguration von Home Assistant ab, und damit in den Backups. Verschlüssele deine Backups.
+- **UDP:** Home Assistant lauscht auf den Ports 1901 und 1902 auf Änderungsmeldungen. Eine Meldung löst nur eine frühere Abfrage aus, und nur eine begrenzte Zahl davon zählt.
+- Das Passwort erscheint weder im Protokoll noch in der Diagnosedatei. Es gibt keine Verbindung zu einer Cloud und keine Telemetrie.
 
 ## Fehlersuche
 
-- **Gerät fehlt oder ist falsch erkannt:** Lade unter **Geräte & Dienste > SELVE Home Server 2 > Diagnose herunterladen** die Diagnosedatei und hänge sie an eine [Fehlermeldung](https://github.com/Dennis1402/selve-home-server-2/issues). Sie enthält die Rohdaten aller Geräte. Passwort und Netzwerkdaten sind geschwärzt.
-- **Neue IP-Adresse:** Die Integration übernimmt sie, sobald Home Assistant sie per DHCP sieht. Sonst hilft **Neu konfigurieren**.
+- **Gerät fehlt oder ist falsch erkannt:** Lade unter **Geräte & Dienste > SELVE Home Server 2 > Diagnose herunterladen** die Diagnosedatei und hänge sie an eine [Fehlermeldung](https://github.com/Dennis1402/selve-home-server-2/issues). Sie enthält die Rohdaten aller Geräte samt Funkadressen. Passwort, Netzwerkdaten und Gruppennamen sind geschwärzt.
+- **Neue IP-Adresse:** Die Integration übernimmt sie, sobald Home Assistant sie per DHCP sieht und die alte Adresse nicht mehr antwortet. Sonst hilft **Neu konfigurieren**.
 
 ## Entfernen
 
@@ -113,7 +121,15 @@ Lösche den Eintrag unter **Geräte & Dienste**, dann den Ordner `custom_compone
 
 ## Entwicklung
 
-`tests/test_models.py` prüft die Auswertung mit den Beispielen aus der SELVE-Dokumentation. Zum Ausführen muss Home Assistant in der Python-Umgebung installiert sein: `python -m pytest`.
+Die Tests laufen gegen einen simulierten Home Server (`tests/gateway.py`), der sich an die SELVE-Dokumentation hält.
+
+| Befehl | Was er prüft | Braucht |
+| --- | --- | --- |
+| `python -m pytest` | Auswertung, Adressen und UDP | `homeassistant` |
+| `python -m pytest` | Zusätzlich alle Geräte, Positionen und Ausfälle in Home Assistant (`tests/ha`) | `pytest-homeassistant-custom-component` |
+| `python -m tests.smoke` | Startet ein vollständiges Home Assistant mit der Integration | `homeassistant` in einer virtuellen Umgebung |
+
+GitHub führt alles bei jedem Push und Pull Request aus, zusammen mit hassfest, Ruff, mypy, Bandit und pip-audit.
 
 ## Lizenz
 

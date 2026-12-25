@@ -35,6 +35,7 @@ from .const import (
     FAST_SCAN_INTERVAL,
     FAST_SCAN_WINDOW,
     GATEWAY_INFO_INTERVAL,
+    MAX_RETRY_INTERVAL,
 )
 from .models import (
     DeviceDetails,
@@ -85,8 +86,8 @@ class Motor(Protocol):
     def async_group_moved(self, direction: int) -> None:
         """Track a movement that a group has started or stopped."""
 
-    def async_cancel_learning(self) -> None:
-        """End a learning run without a result."""
+    def async_cancel_plans(self) -> None:
+        """Give up a planned stop and a learning run, because of a new command."""
 
     async def async_start_learning(self) -> None:
         """Start a full run to measure its time."""
@@ -127,12 +128,14 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self.client = client
         self.raw_states: list[Any] = []
         self._details: dict[str, DeviceDetails] = {}
-        self._unanswered: dict[str, int] = {}
+        self._attempts: dict[str, int] = {}
+        self._failures = 0
         self._fast_until = 0.0
         self._info: GatewayInfo | None = None
         self._info_expires = 0.0
         self._store = travel_store(hass, entry.entry_id)
         self._travel: dict[str, dict[str, float | None]] = {}
+        self._travel_changed = False
         self._estimators: dict[str, TravelEstimator] = {}
         self.motors: dict[str, Motor] = {}
 
@@ -150,18 +153,21 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_domain=DOMAIN, translation_key="invalid_auth"
             ) from err
         except SelveConnectionError as err:
+            self._slow_down()
             raise UpdateFailedUnreachable(
                 translation_domain=DOMAIN,
                 translation_key="cannot_connect",
                 translation_placeholders={"error": str(err)},
             ) from err
         except SelveError as err:
+            self._slow_down()
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="update_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
 
+        self._failures = 0
         await self._async_load_details()
         devices = self._parse()
         moving = any(device.run_state for device in devices.values())
@@ -172,17 +178,37 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         )
         return SelveData(info, devices)
 
+    def _slow_down(self) -> None:
+        """Ask less often with every failure, so a restarting server gets a rest."""
+        seconds = self._scan_interval.total_seconds()
+        delay = min(seconds * 2 ** min(self._failures, 4), MAX_RETRY_INTERVAL)
+        self._failures += 1
+        self.update_interval = timedelta(seconds=max(seconds, delay))
+
     async def _async_get_info(self) -> GatewayInfo:
         """Return the data of the gateway, which is fetched less often."""
         if self._info is None or monotonic() >= self._info_expires:
             try:
-                self._info = await self.client.async_get_info()
+                info = await self.client.async_get_info()
             except SelveResponseError:
                 # Only the first answer is essential, because it identifies the server
                 if self._info is None:
                     raise
+            else:
+                self._check_identity(info)
+                self._info = info
             self._info_expires = monotonic() + GATEWAY_INFO_INTERVAL
         return self._info
+
+    def _check_identity(self, info: GatewayInfo) -> None:
+        """Refuse another server, which may have got the address of this one."""
+        expected = self.config_entry.unique_id
+        if info.mac and expected and ":" in expected and info.mac != expected:
+            self._slow_down()
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="wrong_device",
+            )
 
     def _parse(self) -> dict[str, SelveDevice]:
         options = self.config_entry.options
@@ -219,12 +245,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             except SelveError as err:
                 # The device works without a name, so this is no reason to fail
                 _LOGGER.debug("No configuration available for %s: %s", key, err)
-                if isinstance(err, SelveConnectionError):
-                    self._unanswered[key] = self._unanswered.get(key, 0) + 1
-                    if self._unanswered[key] < _DETAIL_ATTEMPTS:
+                self._attempts[key] = self._attempts.get(key, 0) + 1
+                if self._attempts[key] < _DETAIL_ATTEMPTS:
+                    if isinstance(err, SelveConnectionError):
                         return
+                    continue
             self._details[key] = details
-            if self._unanswered and details.name:
+            if self._attempts and details.name:
                 self._async_rename_device(key, details.name)
 
     @callback
@@ -340,13 +367,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Drop an estimate that can no longer be continued without travel times."""
         self.estimator(key).set_position(None)
         self._travel[key].pop("position", None)
-        self._store.async_delay_save(lambda: self._travel, 5)
+        self._async_save_later()
 
     @callback
     def async_forget_position(self, key: str) -> None:
         """Mark an estimated position as unknown until the next full run."""
         if (motor := self.motors.get(key)) is not None:
-            motor.async_cancel_learning()
+            motor.async_cancel_plans()
         self.estimator(key).set_position(None)
         self.async_store_travel(key, position=None)
         self.async_update_listeners()
@@ -355,7 +382,18 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def async_store_travel(self, key: str, **values: float | None) -> None:
         """Save travel times or an estimated position."""
         self._travel[key] = {**self._travel.get(key, {}), **values}
+        self._async_save_later()
+
+    @callback
+    def _async_save_later(self) -> None:
+        self._travel_changed = True
         self._store.async_delay_save(lambda: self._travel, 5)
+
+    async def async_save_now(self) -> None:
+        """Write what is still waiting, because a reload reads it right away."""
+        if self._travel_changed:
+            self._travel_changed = False
+            await self._store.async_save(self._travel)
 
     def saved_position(self, key: str, slot: int) -> int | None:
         """Return a position that the user has saved in Home Assistant."""

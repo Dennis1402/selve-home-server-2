@@ -1,0 +1,124 @@
+"""Test the client against a server that misbehaves."""
+
+from __future__ import annotations
+
+import asyncio
+import traceback
+from unittest.mock import patch
+
+import aiohttp
+import pytest
+
+from custom_components.selve_home_server.api import (
+    SelveAuthError,
+    SelveClient,
+    SelveConnectionError,
+    SelveError,
+    SelveResponseError,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from tests.gateway import PASSWORD, Gateway
+
+
+@pytest.fixture
+async def client(hass: HomeAssistant, gateway: Gateway) -> SelveClient:
+    """Return a client of the simulated server."""
+    return SelveClient(async_get_clientsession(hass), gateway.host, PASSWORD)
+
+
+@pytest.mark.parametrize(
+    ("mode", "error"),
+    [
+        ("http_500", SelveResponseError),
+        ("redirect", SelveResponseError),
+        ("garbage", SelveResponseError),
+        ("nested", SelveResponseError),
+        ("huge", SelveResponseError),
+        ("drop", SelveConnectionError),
+        ("echo", SelveError),
+    ],
+)
+async def test_misbehaving_server(
+    gateway: Gateway, client: SelveClient, mode: str, error: type[SelveError]
+) -> None:
+    """Every failure is a clean error that does not contain the password."""
+    gateway.mode = mode
+    with pytest.raises(error) as caught:
+        await client.async_get_states()
+    text = "".join(traceback.format_exception(caught.value))
+    assert PASSWORD not in text
+    assert "auth=geheim" not in text
+
+
+async def test_redirect_is_not_followed(gateway: Gateway, client: SelveClient) -> None:
+    """The password is not sent to where the server points."""
+    gateway.mode = "redirect"
+    with pytest.raises(SelveResponseError):
+        await client.async_get_info()
+    assert gateway.requests == ["info"]
+
+
+async def test_timeout(gateway: Gateway, client: SelveClient) -> None:
+    """A silent server does not block for long."""
+    gateway.mode = "hang"
+    with (
+        patch(
+            "custom_components.selve_home_server.api.REQUEST_TIMEOUT",
+            aiohttp.ClientTimeout(total=0.2),
+        ),
+        pytest.raises(SelveConnectionError, match="Timeout"),
+    ):
+        await client.async_get_states()
+
+
+async def test_nobody_answers(hass: HomeAssistant, gateway: Gateway) -> None:
+    """A closed port is a connection error."""
+    host = gateway.host
+    await gateway.server.close()
+    client = SelveClient(async_get_clientsession(hass), host, PASSWORD)
+    with pytest.raises(SelveConnectionError):
+        await client.async_get_info()
+
+
+@pytest.mark.parametrize("password", [None, "", "wrong"])
+async def test_wrong_password(
+    hass: HomeAssistant, gateway: Gateway, password: str | None
+) -> None:
+    """A wrong password is told apart from other errors."""
+    client = SelveClient(async_get_clientsession(hass), gateway.host, password)
+    with pytest.raises(SelveAuthError):
+        await client.async_get_info()
+
+
+async def test_parallel_commands(gateway: Gateway, client: SelveClient) -> None:
+    """Commands reach the small server one after the other, and none gets lost."""
+    gateway.delay = 0.01
+    await asyncio.gather(
+        *(client.async_send_command("01", "moveTo", n) for n in range(20)),
+        client.async_get_states(),
+    )
+    assert gateway.most_at_once == 1
+    assert [value for _, _, value in gateway.commands] == list(range(20))
+
+
+async def test_dropped_command_is_sent_again(
+    gateway: Gateway, client: SelveClient
+) -> None:
+    """A dropped command is repeated once, but not endlessly."""
+    gateway.drop_next = 1
+    await client.async_send_command("01", "stop")
+    assert gateway.commands == [("01", "stop", None)]
+    gateway.mode = "drop"
+    gateway.requests.clear()
+    with pytest.raises(SelveConnectionError):
+        await client.async_send_command("01", "stop")
+    assert len(gateway.requests) == 2
+
+
+async def test_step_is_never_sent_twice(gateway: Gateway, client: SelveClient) -> None:
+    """A step is not repeated, because the slats would turn twice."""
+    gateway.drop_next = 1
+    with pytest.raises(SelveConnectionError):
+        await client.async_send_command("07", "stepUp")
+    assert gateway.requests == ["command"]
