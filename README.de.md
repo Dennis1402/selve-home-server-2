@@ -100,7 +100,7 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Hom
 
 - Homematic-IP-Geräte am Home Server beschreibt die API nicht. Sie werden übersprungen.
 - Netzwerksuche und Änderungsmeldungen per UDP (Ports 1901 und 1902) stehen nicht in der SELVE-Dokumentation. Klappen sie nicht, reichen IP-Adresse und Abfrage.
-- Solange der Home Server nicht antwortet, fragt die Integration immer seltener nach, höchstens alle 60 Sekunden. Nach einem Neustart kann es so lange dauern, bis die Geräte wieder da sind.
+- Antwortet der Home Server nicht, behalten die Geräte 30 Sekunden lang ihren letzten Zustand, und ein Befehl, der nicht ankommt, führt zu einer Fehlermeldung. Danach sind die Geräte nicht verfügbar, und die Integration fragt immer seltener nach, im Abstand von höchstens 60 Sekunden. So lange kann es dauern, bis sie wieder da sind.
 
 ## Sicherheit
 

@@ -23,6 +23,12 @@ MAX_SCAN_INTERVAL: Final = 300
 FAST_SCAN_INTERVAL: Final = timedelta(seconds=2)
 FAST_SCAN_WINDOW: Final = 10.0
 GATEWAY_INFO_INTERVAL: Final = 300.0
+# A server that restarts is back within seconds. For this long, the last state stays,
+# because Home Assistant skips commands to unavailable entities.
+MAX_GAP: Final = 30.0
+GAP_SCAN_INTERVAL: Final = timedelta(seconds=10)
+# After a restart, commeo motors report their positions one after another
+MAX_POSITION_GAP: Final = 300.0
 # While the server does not answer, the interval doubles up to this many seconds
 MAX_RETRY_INTERVAL: Final = 60
 

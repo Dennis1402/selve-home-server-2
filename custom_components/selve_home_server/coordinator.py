@@ -34,7 +34,10 @@ from .const import (
     DOMAIN,
     FAST_SCAN_INTERVAL,
     FAST_SCAN_WINDOW,
+    GAP_SCAN_INTERVAL,
     GATEWAY_INFO_INTERVAL,
+    MAX_GAP,
+    MAX_POSITION_GAP,
     MAX_RETRY_INTERVAL,
 )
 from .models import (
@@ -130,6 +133,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._details: dict[str, DeviceDetails] = {}
         self._attempts: dict[str, int] = {}
         self._failures = 0
+        self._gap_started: float | None = None
+        self._position_gaps: dict[str, float] = {}
         self._fast_until = 0.0
         self._info: GatewayInfo | None = None
         self._info_expires = 0.0
@@ -153,6 +158,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_domain=DOMAIN, translation_key="invalid_auth"
             ) from err
         except SelveConnectionError as err:
+            if self._is_short_gap(err):
+                return self.data
             self._slow_down()
             raise UpdateFailedUnreachable(
                 translation_domain=DOMAIN,
@@ -160,6 +167,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_placeholders={"error": str(err)},
             ) from err
         except SelveError as err:
+            if self._is_short_gap(err):
+                return self.data
             self._slow_down()
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -168,8 +177,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             ) from err
 
         self._failures = 0
+        self._gap_started = None
         await self._async_load_details()
-        devices = self._parse()
+        devices = self._keep_positions(self._parse())
         moving = any(device.run_state for device in devices.values())
         self.update_interval = (
             min(FAST_SCAN_INTERVAL, self._scan_interval)
@@ -177,6 +187,45 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             else self._scan_interval
         )
         return SelveData(info, devices)
+
+    def _is_short_gap(self, err: SelveError) -> bool:
+        """Return True as long as the last state may stay although an update failed."""
+        now = monotonic()
+        if self._gap_started is None:
+            self._gap_started = now
+        if (
+            not self.data
+            or not self.last_update_success
+            or now - self._gap_started >= MAX_GAP
+        ):
+            return False
+        _LOGGER.debug("The last state stays, because an update failed: %s", err)
+        self.update_interval = min(GAP_SCAN_INTERVAL, self._scan_interval)
+        return True
+
+    def _keep_positions(
+        self, devices: dict[str, SelveDevice]
+    ) -> dict[str, SelveDevice]:
+        """Keep the positions that the server does not know for a while.
+
+        Once a motor moves, its old position is worthless.
+        """
+        before = self.data.devices if self.data else {}
+        now = monotonic()
+        kept = {}
+        for key, device in devices.items():
+            old = before.get(key)
+            if device.position is not None or old is None or old.position is None:
+                self._position_gaps.pop(key, None)
+                continue
+            started = self._position_gaps.setdefault(key, now)
+            if (
+                not device.run_state
+                and not old.run_state
+                and now - started < MAX_POSITION_GAP
+            ):
+                kept[key] = replace(device, position=old.position)
+        return {**devices, **kept}
 
     def _slow_down(self) -> None:
         """Ask less often with every failure, so a restarting server gets a rest."""

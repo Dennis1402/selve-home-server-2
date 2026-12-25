@@ -103,6 +103,7 @@ async def test_simultaneous_positions_leave_one_stop(
     assert [command for _, command, _ in gateway.commands].count("stop") == 1
 
 
+@pytest.mark.usefixtures("no_gap")
 async def test_slower_polling_while_offline(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
@@ -140,6 +141,7 @@ async def test_other_server_at_the_address(
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
+@pytest.mark.usefixtures("no_gap")
 async def test_huge_answer(hass: HomeAssistant, gateway: Gateway, setup: Setup) -> None:
     """An answer without end is not loaded into memory."""
     entry = await setup()
@@ -148,6 +150,7 @@ async def test_huge_answer(hass: HomeAssistant, gateway: Gateway, setup: Setup) 
     assert "too large" in str(entry.runtime_data.last_exception)
 
 
+@pytest.mark.usefixtures("no_gap")
 async def test_password_and_forged_lines_stay_out_of_the_log(
     hass: HomeAssistant,
     gateway: Gateway,
