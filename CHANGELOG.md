@@ -1,6 +1,6 @@
 # Changelog
 
-When a new version reaches `main` and all checks pass, it is published with its text from here. The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
+The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
 ## 1.4.7
 
