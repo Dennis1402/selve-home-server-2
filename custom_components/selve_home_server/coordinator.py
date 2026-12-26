@@ -35,11 +35,13 @@ from .const import (
     CONF_INVERT_SWITCH,
     CONF_IVEO_SWITCHES,
     DEFAULT_SCAN_INTERVAL,
+    DETAILS_PAUSE,
     DOMAIN,
     FAST_SCAN_INTERVAL,
     FAST_SCAN_WINDOW,
     GAP_SCAN_INTERVAL,
     GATEWAY_INFO_INTERVAL,
+    MAX_DETAILS_PAUSE,
     MAX_GAP,
     MAX_POSITION_GAP,
     MAX_RETRY_INTERVAL,
@@ -65,7 +67,6 @@ except ImportError:  # Home Assistant before 2026.12
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
-_DETAIL_ATTEMPTS = 2
 
 type SelveConfigEntry = ConfigEntry[SelveCoordinator]
 
@@ -94,6 +95,9 @@ class Motor(Protocol):
 
     def async_group_moved(self, direction: int) -> None:
         """Track a movement that a group has started or stopped."""
+
+    def async_group_moved_to(self, position: int) -> None:
+        """Track a movement of a group to a position, as SELVE counts it."""
 
     def async_cancel_plans(self) -> None:
         """Give up a planned stop and a learning run, because of a new command."""
@@ -138,6 +142,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self.raw_states: list[Any] = []
         self._details: dict[str, DeviceDetails] = {}
         self._attempts: dict[str, int] = {}
+        self._next_attempts: dict[str, float] = {}
         self._failures = 0
         self._gap_started: float | None = None
         self._position_gaps: dict[str, float] = {}
@@ -307,14 +312,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Fetch the names of commeo devices that were not seen before.
 
         If the server does not answer, the rest has to wait for the next update.
-        Otherwise a slow server would hold up the start for minutes.
+        Otherwise a slow server would hold up the start for minutes. A device that
+        still has no name is asked again later, with growing pauses.
         """
         for raw in self.raw_states:
             if not isinstance(raw, Mapping) or raw.get("type") != SelveSystem.COMMEO:
                 continue
             if (key := device_key(raw)) is None or key in self._details:
                 continue
-            details = DeviceDetails()
+            if monotonic() < self._next_attempts.get(key, 0.0):
+                continue
             try:
                 details = await self.client.async_get_details(str(raw["adr"]))
             except SelveError as err:
@@ -323,14 +330,20 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 _LOGGER.debug(
                     "No configuration available for device %r: %s", raw.get("sid"), err
                 )
-                self._attempts[key] = self._attempts.get(key, 0) + 1
-                if self._attempts[key] < _DETAIL_ATTEMPTS:
-                    if isinstance(err, SelveConnectionError):
-                        return
-                    continue
+                self._delay_details(key)
+                if isinstance(err, SelveConnectionError):
+                    return
+                continue
             self._details[key] = details
             if self._attempts and details.name:
                 self._async_rename_device(key, details.name)
+
+    def _delay_details(self, key: str) -> None:
+        """Ask again with the next update, and after more failures less often."""
+        failures = self._attempts[key] = self._attempts.get(key, 0) + 1
+        if failures > 1:
+            pause = DETAILS_PAUSE * 2 ** min(failures - 2, 10)
+            self._next_attempts[key] = monotonic() + min(pause, MAX_DETAILS_PAUSE)
 
     @callback
     def _async_rename_device(self, key: str, name: str) -> None:
@@ -470,6 +483,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         for member in self.members_of(group):
             if (motor := self.motors.get(member.key)) is not None:
                 motor.async_group_moved(direction)
+
+    @callback
+    def async_group_moved_to(self, group: SelveDevice, position: int) -> None:
+        """Tell the members of a group that it moves to a position of SELVE."""
+        for member in self.members_of(group):
+            if (motor := self.motors.get(member.key)) is not None:
+                motor.async_group_moved_to(position)
 
     @callback
     def async_discard_estimate(self, key: str) -> None:

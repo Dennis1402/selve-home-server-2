@@ -40,6 +40,11 @@ MAX_POSITION_GAP: Final = 300.0
 # While the server does not answer, the interval doubles up to this many seconds
 MAX_RETRY_INTERVAL: Final = 60
 
+# After two failures in a row, the name of a device has to wait this many seconds. The
+# pause doubles up to the maximum, because every timeout holds up commands.
+DETAILS_PAUSE: Final = 300.0
+MAX_DETAILS_PAUSE: Final = 3600.0
+
 # Seconds. Anything outside is no travel time of a real motor.
 MIN_TRAVEL_TIME: Final = 3
 MAX_TRAVEL_TIME: Final = 300

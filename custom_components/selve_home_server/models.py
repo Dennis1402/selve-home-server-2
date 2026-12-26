@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, fields
 from enum import IntEnum, IntFlag, StrEnum
 import re
 from typing import Any
+import unicodedata
 
 
 class SelveSystem(StrEnum):
@@ -254,7 +255,10 @@ def decode_group_name(value: Any) -> str | None:
     text = str(value).strip()
     # ValueError covers wrong base64, wrong UTF-8, and names with umlauts
     with contextlib.suppress(ValueError):
-        text = base64.b64decode(text, validate=True).decode("utf-8")
+        decoded = base64.b64decode(text, validate=True).decode("utf-8").strip("\0\r\n")
+        # Some plain names are also valid base64: "Alle" would become "\x02Y^"
+        if not any(unicodedata.category(char) == "Cc" for char in decoded):
+            text = decoded
     return clean_text(text) or None
 
 
