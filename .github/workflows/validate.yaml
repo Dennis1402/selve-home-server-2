@@ -104,3 +104,39 @@ jobs:
           uv venv
           uv pip install homeassistant
       - run: .venv/bin/python -m tests.smoke
+
+  # Publishes the version of the manifest, as soon as everything above has passed on main
+  release:
+    needs: [hassfest, marketplace, tests, quality, start]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the version, unless it is already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq --raw-output .version custom_components/selve_home_server/manifest.json)
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The manifest contains no version like 1.2.3"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version" > /dev/null 2>&1; then
+            echo "Version $version is already published"
+            exit 0
+          fi
+          notes=$(awk -v heading="## $version" \
+            '/^## / { found = ($0 == heading); next } found' CHANGELOG.md)
+          if [[ -n $notes ]]; then
+            text=(--notes "$notes")
+          else
+            echo "::warning::CHANGELOG.md has no text for version $version"
+            text=(--generate-notes)
+          fi
+          gh release create "$version" --target "$GITHUB_SHA" --title "$version" "${text[@]}"
