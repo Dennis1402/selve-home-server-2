@@ -123,24 +123,31 @@ class SelveEntity(CoordinatorEntity[SelveCoordinator]):
         self._attr_unique_id = f"{base}_{key}" if key else base
         if key is None:
             self._attr_name = None
-        info = DeviceInfo(
-            identifiers={(DOMAIN, base)},
-            manufacturer=MANUFACTURER,
-            model=model_name(device),
-            serial_number=None if device.is_group else device.address,
-            sw_version=device.firmware,
-            via_device_id=coordinator.hub_id,
-        )
         if device.name:
-            info["name"] = device.name
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, base)},
+                manufacturer=MANUFACTURER,
+                model=model_name(device),
+                name=device.name,
+                serial_number=None if device.is_group else device.address,
+                sw_version=device.firmware,
+                via_device_id=coordinator.hub_id,
+            )
         else:
             # Home Assistant translates it into the language of the system
-            info["translation_key"] = model_key(device)
-            info["translation_placeholders"] = {
-                "system": _system_name(device),
-                "number": device.sid,
-            }
-        self._attr_device_info = info
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, base)},
+                manufacturer=MANUFACTURER,
+                model=model_name(device),
+                serial_number=None if device.is_group else device.address,
+                sw_version=device.firmware,
+                translation_key=model_key(device),
+                translation_placeholders={
+                    "system": _system_name(device),
+                    "number": device.sid,
+                },
+                via_device_id=coordinator.hub_id,
+            )
 
     @property
     def device(self) -> SelveDevice:
