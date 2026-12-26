@@ -6,6 +6,7 @@ The travel times are one second, so the tests run in real time.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from typing import Any
 from unittest.mock import patch
 
@@ -47,6 +48,69 @@ async def test_position(
     await asyncio.sleep(0.7)
     assert position_of(hass, cover) == 50
     assert names(gateway) == ["moveDown", "stop", "moveDown", "moveUp", "stop"]
+
+
+def real_position(gateway: Gateway, begin: float, seconds: float) -> float:
+    """Return where an iveo motor is that does exactly what it was told."""
+    position, direction, since = begin, 0, 0.0
+    times = [*gateway.command_times, monotonic()]
+    for command, now in zip([*names(gateway), "end"], times, strict=True):
+        position += direction * (now - since) / seconds * 100
+        position = min(100.0, max(0.0, position))
+        since = now
+        direction = {"moveUp": 1, "moveDown": -1, "stop": 0}.get(command, direction)
+    return position
+
+
+@pytest.mark.parametrize(
+    ("first", "wait", "second"),
+    [
+        # The motor passes the new target while the command waits
+        (0, 0, 60),
+        # The motor passes its old target while the command waits
+        (60, 0, 20),
+        (60, 0, 90),
+        # The planned stop is already on its way when the new command comes
+        (60, 0.2, 20),
+        (60, 0.2, 90),
+    ],
+)
+async def test_new_position_on_the_way(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    first: int,
+    wait: float,
+    second: int,
+) -> None:
+    """The position is right, although each command takes a while to be sent."""
+    await setup({"iv_01": {"opening": 2.0, "closing": 2.0, "position": 100}})
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=first)
+    await asyncio.sleep(0.7)
+    gateway.delay = 0.3
+    await asyncio.sleep(wait)
+    await call(hass, "cover.set_cover_position", cover, position=second)
+    gateway.delay = 0
+    await asyncio.sleep(2.2)
+    assert names(gateway)[-1] == "stop"
+    real = real_position(gateway, 100, 2)
+    assert position_of(hass, cover) == pytest.approx(real, abs=3)
+
+
+async def test_position_that_is_just_reached(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A motor on its way stops if it is told to go where it is right now."""
+    await setup({"iv_01": {"opening": 300.0, "closing": 300.0, "position": 50}})
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "cover.set_cover_position", cover, position=50)
+    assert names(gateway) == []
+    await call(hass, "cover.close_cover", cover)
+    await call(hass, "cover.set_cover_position", cover, position=50)
+    assert names(gateway) == ["moveDown", "stop"]
+    assert (position_of(hass, cover), state_of(hass, cover).state) == (50, "open")
 
 
 async def test_stop_during_movement(

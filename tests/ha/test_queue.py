@@ -177,16 +177,17 @@ async def test_stop_goes_first(
 
 
 @pytest.mark.parametrize(
-    ("older", "newer", "sid"),
+    ("older", "newer", "sid", "service", "command"),
     [
-        (LEFT, LEFT, "01"),
-        (IVEO, IVEO, "04"),
-        (GROUP, LEFT, "01"),
-        (LEFT, GROUP, "10"),
+        (LEFT, LEFT, "01", "stop_cover", "stop"),
+        (LEFT, LEFT, "01", "open_cover", "moveUp"),
+        (IVEO, IVEO, "04", "stop_cover", "stop"),
+        (IVEO, IVEO, "04", "open_cover", "moveUp"),
+        (LEFT, GROUP, "10", "stop_cover", "stop"),
+        (LEFT, GROUP, "10", "open_cover", "moveUp"),
+        # The group would move the member again, right after its stop
+        (GROUP, LEFT, "01", "stop_cover", "stop"),
     ],
-)
-@pytest.mark.parametrize(
-    ("service", "command"), [("stop_cover", "stop"), ("open_cover", "moveUp")]
 )
 async def test_newer_command_replaces_a_waiting_one(  # noqa: PLR0917
     hass: HomeAssistant,
@@ -208,6 +209,127 @@ async def test_newer_command_replaces_a_waiting_one(  # noqa: PLR0917
         await old
     await busy
     assert gateway.commands == [(sid, command, None)]
+
+
+@pytest.mark.parametrize("service", ["stop_cover", "open_cover"])
+async def test_group_stop_is_never_lost(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, service: str
+) -> None:
+    """A newer command for one member must not let the others run on."""
+    entry = await setup()
+    busy = await keep_busy(hass, gateway, entry)
+    stop = await start(hass, "cover.stop_cover", entity_id("cover", GROUP))
+    await call(hass, f"cover.{service}", entity_id("cover", LEFT))
+    await asyncio.gather(busy, stop)
+    command = {"stop_cover": "stop", "open_cover": "moveUp"}[service]
+    assert gateway.commands == [("10", "stop", None), ("01", command, None)]
+
+
+async def test_group_moves_although_a_member_goes_elsewhere(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The group closes, and then the member goes to its own position."""
+    entry = await setup()
+    busy = await keep_busy(hass, gateway, entry)
+    group = await start(hass, "cover.close_cover", entity_id("cover", GROUP))
+    await call(hass, "cover.set_cover_position", entity_id("cover", LEFT), position=50)
+    await asyncio.gather(busy, group)
+    assert gateway.commands == [("10", "moveDown", None), ("01", "moveTo", 50)]
+
+
+async def test_iveo_group_and_position_of_a_member(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """All covers close, and one of them stops at its own position."""
+    gateway.devices["04"]["group"] = "11"
+    gateway.devices["11"] = {
+        "type": "SGROUP",
+        "sid": "11",
+        "adr": "0000000A",
+        "sys": "IV",
+        "deviceType": "02",
+        "name": "QWxsZQ==",
+    }
+    entry = await setup(travel(100))
+    cover, group = (entity_id("cover", key) for key in (IVEO, "group_iv_0000000a"))
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "cover.close_cover", group)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.gather(busy, old)
+    gateway.delay = 0
+    await asyncio.sleep(1)
+    commands = [
+        ("11", "moveDown", None),
+        ("04", "moveDown", None),
+        ("04", "stop", None),
+    ]
+    assert gateway.commands == commands
+    assert position_of(hass, cover) == pytest.approx(40, abs=2)
+
+
+@pytest.mark.parametrize("service", ["close_cover", "stop_cover"])
+@pytest.mark.parametrize(
+    ("older", "newer"), [(LEFT, GROUP), (LEFT, LEFT), (IVEO, IVEO), (GROUP, GROUP)]
+)
+async def test_same_command_twice_is_no_error(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    older: str,
+    newer: str,
+    service: str,
+) -> None:
+    """Nobody has to see an error if both commands want the same."""
+    entry = await setup()
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, f"cover.{service}", entity_id("cover", older))
+    await call(hass, f"cover.{service}", entity_id("cover", newer))
+    await asyncio.gather(busy, old)
+    command = {"stop_cover": "stop", "close_cover": "moveDown"}[service]
+    assert [name for _, name, _ in gateway.commands] == [command] * 2
+
+
+@pytest.mark.parametrize("service", ["open_cover", "close_cover", "stop_cover"])
+@pytest.mark.parametrize("group_first", [True, False])
+async def test_group_and_members_in_one_action(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    service: str,
+    group_first: bool,
+) -> None:
+    """An action for a whole area does not fail because its parts overlap."""
+    await setup()
+    gateway.delay = 0.05
+    members = [entity_id("cover", key) for key in (LEFT, "cm_0000006e")]
+    group = [entity_id("cover", GROUP)]
+    targets = [*group, *members] if group_first else [*members, *group]
+    await hass.services.async_call(
+        "cover", service, {"entity_id": targets}, blocking=True
+    )
+    assert "10" in {sid for sid, _, _ in gateway.commands}
+
+
+async def test_own_queue_does_not_count_as_a_busy_server(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A query that lets commands go first is not slow because of the server."""
+    monkeypatch.setattr(f"{COORDINATOR}.SLOW_ANSWER", 0.25)
+    coordinator = (await setup()).runtime_data
+    gateway.delay = 0.1
+    keys = LEFT, "cm_0000006e", "cm_0000006f", "cm_00000070"
+    moves = [
+        await start(hass, "cover.open_cover", entity_id("cover", key)) for key in keys
+    ]
+    await coordinator.async_refresh()
+    await asyncio.gather(*moves)
+    assert not coordinator.is_busy
 
 
 async def test_replaced_command_changes_nothing(
