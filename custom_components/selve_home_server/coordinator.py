@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+import contextlib
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from itertools import count
 import logging
 from time import monotonic
 from typing import Any, Protocol
@@ -27,9 +29,18 @@ from .api import (
     SelveError,
     SelveRejectedError,
     SelveResponseError,
+    SelveSupersededError,
 )
 from .const import (
     BUSY_SCAN_INTERVAL,
+    CMD_DOWN,
+    CMD_GO_POSITION_1,
+    CMD_GO_POSITION_2,
+    CMD_MOVE_TO,
+    CMD_OFF,
+    CMD_ON,
+    CMD_STOP,
+    CMD_UP,
     CONF_IGNORE_POSITION,
     CONF_IMPORT_GROUPS,
     CONF_INVERT_SWITCH,
@@ -45,8 +56,11 @@ from .const import (
     MAX_GAP,
     MAX_POSITION_GAP,
     MAX_RETRY_INTERVAL,
+    MAX_UPDATE_DELAY,
     REPEAT_DELAY,
     SLOW_ANSWER,
+    STOP_MARGIN,
+    STOP_WINDOW,
 )
 from .models import (
     DeviceDetails,
@@ -67,6 +81,23 @@ except ImportError:  # Home Assistant before 2026.12
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
+
+# After one of these, it does not matter what the device was told before
+REPLACING = frozenset(
+    {
+        CMD_UP,
+        CMD_DOWN,
+        CMD_STOP,
+        CMD_MOVE_TO,
+        CMD_GO_POSITION_1,
+        CMD_GO_POSITION_2,
+        CMD_ON,
+        CMD_OFF,
+    }
+)
+# These are dropped if a replacing command follows while they wait. The others, such as
+# the automatic mode, have nothing to do with the movement.
+REPLACEABLE = REPLACING | NOT_REPEATABLE
 
 type SelveConfigEntry = ConfigEntry[SelveCoordinator]
 
@@ -149,7 +180,15 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._position_gaps: dict[str, float] = {}
         self._fast_until = 0.0
         self._busy_until = 0.0
-        self._latest_commands: dict[str, object] = {}
+        # Commands, moments of sending and planned stops share the numbers, so a higher
+        # one is always newer
+        self._numbers = count(1)
+        self._latest_commands: dict[str, int] = {}
+        self._latest_replacing: dict[str, int] = {}
+        self._latest_sent: dict[str, int] = {}
+        # The ID and the time of each planned stop
+        self._planned_stops: dict[str, tuple[int, float]] = {}
+        self._stop_is_over = asyncio.Event()
         self._info: GatewayInfo | None = None
         self._info_expires = 0.0
         self._store = travel_store(hass, entry.entry_id)
@@ -164,6 +203,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     async def _async_update_data(self) -> SelveData:
         """Fetch the state of all devices."""
+        if self.data is not None:
+            await self._async_let_stops_pass()
         try:
             info = await self._async_get_info()
             self.raw_states = await self._async_get_states()
@@ -203,6 +244,49 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             else self._scan_interval
         )
         return SelveData(info, devices)
+
+    async def _async_let_stops_pass(self) -> None:
+        """Wait while the planned stop of an iveo motor is about to be sent."""
+        give_up = monotonic() + MAX_UPDATE_DELAY
+        while (now := monotonic()) < give_up:
+            # Before the check, so that a stop that ends after it is noticed
+            self._stop_is_over.clear()
+            # A stop that is overdue does not hold up the update forever
+            ends = [
+                due + STOP_MARGIN
+                for _, due in self._planned_stops.values()
+                if due - STOP_WINDOW < now < due + STOP_MARGIN
+            ]
+            if not ends:
+                return
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(min(*ends, give_up) - now):
+                    await self._stop_is_over.wait()
+
+    @callback
+    def async_plan_stop(
+        self, key: str, delay: float, plan_id: int | None = None
+    ) -> int:
+        """Note that a motor has to be stopped after this many seconds.
+
+        Return the ID of the plan. A stop that is restored keeps its ID, because it
+        still belongs to the same movement.
+        """
+        if plan_id is None:
+            plan_id = next(self._numbers)
+        self._planned_stops[key] = (plan_id, monotonic() + delay)
+        return plan_id
+
+    @callback
+    def async_forget_stop(self, key: str, plan_id: int) -> None:
+        """Let updates go on, because a planned stop is on its way or cancelled.
+
+        A newer plan for the same motor stays.
+        """
+        planned = self._planned_stops.get(key)
+        if planned is not None and planned[0] == plan_id:
+            del self._planned_stops[key]
+            self._stop_is_over.set()
 
     @property
     def is_busy(self) -> bool:
@@ -412,15 +496,25 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         device: SelveDevice,
         command: str,
         value: int | None = None,
+        *,
+        plan_id: int | None = None,
         **expected: Any,
     ) -> None:
         """Send a command, and fetch the state soon and often afterwards.
 
-        A cancelled command, e.g. during a reload, does not start a new request.
+        A cancelled command, e.g. during a reload, does not start a new request. A
+        planned stop, which has a ``plan_id``, belongs to an older movement. So it does
+        not replace what the user wants in the meantime, and it is dropped once a newer
+        movement has been sent.
         """
         try:
-            await self._async_send_and_expect(device, command, value, expected)
-        except Exception:
+            await self._async_send_and_expect(
+                device, command, value, expected, plan_id=plan_id
+            )
+        except Exception as err:
+            if isinstance(err.__cause__, SelveSupersededError):
+                # It was never sent, and the newer command fetches the state itself
+                raise
             # Even a command that failed may have moved the motor
             self._fast_until = monotonic() + FAST_SCAN_WINDOW
             try:
@@ -440,10 +534,20 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         command: str,
         value: int | None,
         expected: Mapping[str, Any],
+        *,
+        plan_id: int | None,
     ) -> None:
         """Send a command, and show the expected state until the next update."""
         try:
-            await self._async_send_or_repeat(device, command, value)
+            if plan_id is not None:
+                await self.client.async_send_command(
+                    device.sid,
+                    command,
+                    value,
+                    lambda: self._latest_sent.get(device.key, 0) > plan_id,
+                )
+            else:
+                await self._async_send_or_repeat(device, command, value)
         except SelveAuthError as err:
             self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
@@ -454,6 +558,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_domain=DOMAIN,
                 translation_key="cannot_connect",
                 translation_placeholders={"error": str(err)},
+            ) from err
+        except SelveSupersededError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_superseded",
+                translation_placeholders={"command": command},
             ) from err
         except SelveError as err:
             raise HomeAssistantError(
@@ -479,18 +589,48 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         This is only for commeo. The position of an iveo motor is calculated from the
         moment of the command, and nobody knows if a rejected one has moved it.
+
+        While the command waits for its turn, a newer one can replace it. Then it is
+        not sent at all.
         """
-        this_command = object()
+        this_command = next(self._numbers)
         targets = [device, *(self.members_of(device) if device.is_group else [])]
         keys = [target.key for target in targets]
         self._latest_commands.update(dict.fromkeys(keys, this_command))
+        if command in REPLACING:
+            self._latest_replacing.update(dict.fromkeys(keys, this_command))
+
+        def is_superseded() -> bool:
+            return command in REPLACEABLE and any(
+                self._latest_replacing.get(key, 0) > this_command for key in keys
+            )
+
+        async def send() -> None:
+            """Send it, and let planned stops know, unless it fails."""
+            before: dict[str, int] = {}
+
+            def on_send() -> None:
+                if command in REPLACING:
+                    before.update({key: self._latest_sent.get(key, 0) for key in keys})
+                    self._latest_sent.update(dict.fromkeys(keys, next(self._numbers)))
+
+            try:
+                await self.client.async_send_command(
+                    device.sid, command, value, is_superseded, on_send
+                )
+            except SelveError:
+                # The motor is still on its old way. A planned stop that waits behind
+                # this command asks only after this.
+                self._latest_sent.update(before)
+                raise
+
         try:
-            await self.client.async_send_command(device.sid, command, value)
+            await send()
         except SelveRejectedError:
             if not device.has_feedback or command in NOT_REPEATABLE:
                 raise
             await asyncio.sleep(REPEAT_DELAY)
-            if any(self._latest_commands[key] is not this_command for key in keys):
+            if any(self._latest_commands[key] != this_command for key in keys):
                 # The repetition would undo a newer command
                 raise
             # Not the key, because it contains the radio address
@@ -501,7 +641,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             )
         else:
             return
-        await self.client.async_send_command(device.sid, command, value)
+        await send()
 
     def travel_times(self, key: str) -> TravelTimes:
         """Return the travel times that were measured or entered for a cover."""

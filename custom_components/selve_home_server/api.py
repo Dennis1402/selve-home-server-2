@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from enum import IntEnum
 from http import HTTPStatus
 from ipaddress import IPv4Address, IPv6Address, ip_address
 import json
@@ -14,7 +17,7 @@ from urllib.parse import quote, quote_plus
 
 import aiohttp
 
-from .const import CMD_STEP_DOWN, CMD_STEP_UP
+from .const import CMD_STEP_DOWN, CMD_STEP_UP, CMD_STOP
 from .models import (
     MAX_TEXT,
     DeviceDetails,
@@ -64,6 +67,75 @@ class SelveResponseError(SelveError):
 
 class SelveRejectedError(SelveResponseError):
     """The Home Server rejected a command that it may accept a little later."""
+
+
+class SelveSupersededError(SelveError):
+    """A command was not sent, because a newer one has replaced it."""
+
+
+class Priority(IntEnum):
+    """Order in which waiting requests are sent. The lowest value goes first."""
+
+    STOP = 0
+    COMMAND = 1
+    POLL = 2
+
+
+@dataclass(slots=True, eq=False)
+class Waiter:
+    """A task that waits for the lock."""
+
+    priority: Priority
+    turn: asyncio.Future[None]
+    handed_over: bool = False
+
+
+class PriorityLock:
+    """A lock that goes to the most urgent waiter, and to the oldest among equals."""
+
+    def __init__(self) -> None:
+        """Start unlocked."""
+        self._locked = False
+        # In the order of their arrival, and only as long as they have to wait
+        self._waiters: list[Waiter] = []
+
+    @asynccontextmanager
+    async def hold(self, priority: Priority) -> AsyncIterator[None]:
+        """Wait for the lock, and hold it inside the context."""
+        await self._async_acquire(priority)
+        try:
+            yield
+        finally:
+            self._release()
+
+    async def _async_acquire(self, priority: Priority) -> None:
+        if not self._locked:
+            self._locked = True
+            return
+        waiter = Waiter(priority, asyncio.get_running_loop().create_future())
+        self._waiters.append(waiter)
+        try:
+            await waiter.turn
+        except asyncio.CancelledError:
+            if waiter.handed_over:
+                # It will never hold the lock, so the next one has to get it
+                self._release()
+            else:
+                self._waiters.remove(waiter)
+            raise
+
+    def _release(self) -> None:
+        """Hand the lock over. It stays locked, so nobody can get in between."""
+        # A cancelled waiter stays in the list until its task resumes
+        waiting = [waiter for waiter in self._waiters if not waiter.turn.done()]
+        if not waiting:
+            self._locked = False
+            return
+        # The first one of several with the same priority
+        waiter = min(waiting, key=lambda waiter: waiter.priority)
+        self._waiters.remove(waiter)
+        waiter.handed_over = True
+        waiter.turn.set_result(None)
 
 
 def normalize_host(value: str) -> str:
@@ -183,7 +255,8 @@ async def _async_read(response: aiohttp.ClientResponse) -> str:
 class SelveClient:
     """Talk to one Home Server.
 
-    Requests run one at a time because the gateway is a small embedded device.
+    Requests run one at a time because the gateway is a small embedded device. A stop
+    goes before other waiting commands, and these go before queries.
     The API takes the password as a query parameter. For that reason, errors
     never contain the URL.
     """
@@ -195,7 +268,7 @@ class SelveClient:
         self.host = normalize_host(host)
         self._session = session
         self._password = password or None
-        self._lock = asyncio.Lock()
+        self._lock = PriorityLock()
 
     async def async_get_info(self) -> GatewayInfo:
         """Return identity and network data of the gateway."""
@@ -233,9 +306,19 @@ class SelveClient:
         )
 
     async def async_send_command(
-        self, sid: str, command: str, value: int | None = None
+        self,
+        sid: str,
+        command: str,
+        value: int | None = None,
+        is_superseded: Callable[[], bool] | None = None,
+        on_send: Callable[[], None] | None = None,
     ) -> None:
-        """Send a command to a device or group."""
+        """Send a command to a device or group.
+
+        ``is_superseded`` is asked when it is the turn of the command. If a newer one
+        has replaced it by then, it is not sent, and SelveSupersededError is raised.
+        Otherwise, ``on_send`` is called right before the command is sent.
+        """
         data: dict[str, Any] = {"cmd": command}
         if value is not None:
             data["value"] = value
@@ -244,6 +327,9 @@ class SelveClient:
             "cmd",
             body={"XC_FNC": "SendGenericCmd", "id": sid, "data": data},
             repeat=command not in NOT_REPEATABLE,
+            priority=Priority.STOP if command == CMD_STOP else Priority.COMMAND,
+            is_superseded=is_superseded,
+            on_send=on_send,
         )
 
     async def _async_request(
@@ -252,7 +338,11 @@ class SelveClient:
         path: str,
         params: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
+        *,
         repeat: bool = False,
+        priority: Priority = Priority.POLL,
+        is_superseded: Callable[[], bool] | None = None,
+        on_send: Callable[[], None] | None = None,
     ) -> Any:
         """Send a request and return the payload of the answer.
 
@@ -266,11 +356,17 @@ class SelveClient:
         try:
             # The lock includes the repetition. Otherwise, a newer command could
             # get in between, and the repeated one would undo it.
-            async with self._lock:
+            async with self._lock.hold(priority):
+                if is_superseded is not None and is_superseded():
+                    raise SelveSupersededError("a newer command has replaced it")
+                if on_send is not None:
+                    on_send()
                 try:
                     status, text = await self._async_exchange(method, path, query, body)
                 except (aiohttp.ClientError, OSError) as err:
-                    if not (repeat and _was_dropped(err)):
+                    # If a newer command waits, the repetition would only hold it up
+                    is_obsolete = is_superseded is not None and is_superseded()
+                    if is_obsolete or not (repeat and _was_dropped(err)):
                         raise
                     status, text = await self._async_exchange(method, path, query, body)
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as err:
