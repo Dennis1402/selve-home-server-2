@@ -493,8 +493,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     @callback
     def async_discard_estimate(self, key: str) -> None:
-        """Drop an estimate that can no longer be continued without travel times."""
-        self.estimator(key).set_position(None)
+        """Drop a saved estimate that cannot be continued without travel times."""
         self._travel[key].pop("position", None)
         self._async_save_later()
 

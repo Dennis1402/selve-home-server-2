@@ -196,7 +196,7 @@
       "message": "The saved address is not valid. Change it with \"Reconfigure\"."
     },
     "learning_needs_end": {
-      "message": "Open or close the cover completely before you start a learning run."
+      "message": "Open or close the cover completely in Home Assistant before you start a learning run."
     },
     "learning_too_short": {
       "message": "The learning run was too short or not active. Nothing was saved."

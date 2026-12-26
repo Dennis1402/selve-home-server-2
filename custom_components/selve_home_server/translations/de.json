@@ -196,7 +196,7 @@
       "message": "Die gespeicherte Adresse ist ungültig. Ändere sie über „Neu konfigurieren“."
     },
     "learning_needs_end": {
-      "message": "Fahre den Rollladen vor der Lernfahrt einmal ganz auf oder ganz zu."
+      "message": "Fahre den Rollladen vor der Lernfahrt in Home Assistant einmal ganz auf oder ganz zu."
     },
     "learning_too_short": {
       "message": "Die Lernfahrt war zu kurz oder nicht aktiv. Es wurde nichts gespeichert."

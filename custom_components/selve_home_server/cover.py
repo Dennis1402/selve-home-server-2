@@ -96,6 +96,11 @@ def device_class_of(device: SelveDevice) -> CoverDeviceClass:
     return CoverDeviceClass.SHUTTER
 
 
+def _end_of(direction: int) -> int:
+    """Return the position at the end of a direction."""
+    return 100 if direction == OPENING else 0
+
+
 class SelveBaseCover(SelveEntity, CoverEntity):
     """Translate between the directions of SELVE and Home Assistant.
 
@@ -152,13 +157,20 @@ class SelveCover(SelveBaseCover):
         self._cancel_tick: CALLBACK_TYPE | None = None
         self._cancel_timed_stop: CALLBACK_TYPE | None = None
         self._reported_direction = self._direction_of(device)
-        self._sent_direction = 0
+        # None is a movement in an unknown direction
+        self._sent_direction: int | None = 0
+        self._destination: int | None = None
+        self._cancel_arrival_check: CALLBACK_TYPE | None = None
         self._last_reported = device.reported_closed
         self._last_command = 0.0
         self._command_count = 0
         self._learning_direction = 0
         self._learning_started = 0.0
         self._cancel_learning_timeout: CALLBACK_TYPE | None = None
+        is_configured = coordinator.travel_times(device.key).configured
+        if device.has_feedback and (device.position is not None or not is_configured):
+            # The saved position is outdated, unless all movements are calculated
+            self._estimator.set_position(None)
         self._assume_reported_position()
 
     async def async_added_to_hass(self) -> None:
@@ -211,7 +223,15 @@ class SelveCover(SelveBaseCover):
             self._learning_direction
             or self._direction_of(self.device)
             or self._estimator.direction
+            or self._expected_direction
         )
+
+    @property
+    def _expected_direction(self) -> int:
+        """Return the direction of a command, until the server reports the movement."""
+        if self._destination is None or self.current_cover_position is not None:
+            return 0
+        return self._sent_direction or 0
 
     @property
     def is_learning(self) -> bool:
@@ -232,6 +252,7 @@ class SelveCover(SelveBaseCover):
         self._learning_direction = direction
         # Until the end is reached, nobody knows where the cover is
         self._forget_position()
+        self._expect_arrival(_end_of(direction))
         self._cancel_learning_timeout = async_call_later(
             self.hass, MAX_TRAVEL_TIME, self._async_learning_timed_out
         )
@@ -248,7 +269,7 @@ class SelveCover(SelveBaseCover):
                 translation_domain=DOMAIN, translation_key="learning_too_short"
             )
         self._end_learning()
-        position = 100 if direction == OPENING else 0
+        position = _end_of(direction)
         self._estimator.set_position(position)
         times = {"opening" if direction == OPENING else "closing": duration}
         self.coordinator.async_store_travel(self.device_key, position=position, **times)
@@ -297,14 +318,10 @@ class SelveCover(SelveBaseCover):
 
         if self.device.has_feedback:
             self.async_cancel_plans()
-            self._sent_direction = direction
+            self._sent_direction = direction or None
             expected = {"run_state": self._movement(direction)[1]} if direction else {}
             await self._async_send(CMD_MOVE_TO, self._convert(target), **expected)
-            if direction:
-                self._start_estimate(direction, target)
-            elif self.device.position is None:
-                self._estimator.set_position(target)
-                self._finish_estimate()
+            self._track_move_to(direction, target)
             return
 
         # iveo motors know no positions, so they are stopped at the right moment
@@ -332,12 +349,22 @@ class SelveCover(SelveBaseCover):
             return 0
         return OPENING if target > current else CLOSING
 
+    @callback
+    def _track_move_to(self, direction: int, target: int) -> None:
+        """Track a commeo motor, which finds its target by itself."""
+        if direction:
+            self._start_estimate(direction, target)
+        else:
+            self._finish_estimate()
+        self._expect_arrival(target)
+
     async def _async_run(self, direction: int, target: int | None = None) -> None:
         """Move to the end, or stop at the target after the calculated time."""
         self._sent_direction = direction
         command, run_state = self._movement(direction)
         await self._async_send_instead(command, run_state=run_state)
         duration = self._start_estimate(direction, target)
+        self._expect_arrival(_end_of(direction))
         if target is not None:
             self._cancel_timed_stop = async_call_later(
                 self.hass, duration, self._async_timed_stop
@@ -401,7 +428,7 @@ class SelveCover(SelveBaseCover):
             return 0.0
         duration = self._estimator.start(direction, times, monotonic(), target)
         # If Home Assistant ends before the movement does, the motor still gets here
-        end = 100 if direction == OPENING else 0
+        end = _end_of(direction)
         if target is not None and self.device.has_feedback:
             end = target
         self.coordinator.async_store_travel(self.device_key, position=end)
@@ -425,6 +452,9 @@ class SelveCover(SelveBaseCover):
             self._cancel_tick()
             self._cancel_tick = None
         self._estimator.stop(monotonic(), tolerance)
+        if self._destination is not None and self._estimator.position(0) is None:
+            self._estimator.set_position(self._destination)
+        self._forget_destination()
         if (
             self.device.position is None
             and self.coordinator.travel_times(self.device_key).configured
@@ -438,6 +468,39 @@ class SelveCover(SelveBaseCover):
             self.coordinator.async_update_listeners()
 
     @callback
+    def _expect_arrival(self, destination: int) -> None:
+        """Remember where a commeo motor stops, if it is not stopped on its way.
+
+        The server reports when it stops, but not where. This is for movements that
+        cannot be calculated, because the travel times or the start are unknown.
+        """
+        self._forget_destination()
+        if not self.device.has_feedback or self.device.position is not None:
+            return
+        self._destination = destination
+        if not self._estimator.direction:
+            if self._estimator.position(0) != destination:
+                self._estimator.set_position(None)
+            self._cancel_arrival_check = async_call_later(
+                self.hass, REPORT_GRACE, self._async_check_arrival
+            )
+        self.async_write_ha_state()
+
+    @callback
+    def _forget_destination(self) -> None:
+        self._destination = None
+        if self._cancel_arrival_check is not None:
+            self._cancel_arrival_check()
+            self._cancel_arrival_check = None
+
+    @callback
+    def _async_check_arrival(self, _now: datetime) -> None:
+        """Notice that a motor did not move, because it was already there."""
+        self._cancel_arrival_check = None
+        if not self._reported_direction and not self._estimator.direction:
+            self._finish_estimate()
+
+    @callback
     def _assume_reported_position(self) -> None:
         """Start with the end position that the server knows."""
         device = self.device
@@ -445,6 +508,9 @@ class SelveCover(SelveBaseCover):
         if not self.coordinator.travel_times(device.key).configured:
             if has_estimate:
                 self.coordinator.async_discard_estimate(device.key)
+                if not device.has_feedback:
+                    # Its next movement could go unnoticed
+                    self._estimator.set_position(None)
         elif device.reported_closed is not None and not has_estimate:
             position = 0 if device.reported_closed != self._is_awning else 100
             self._estimator.set_position(position)
@@ -459,8 +525,10 @@ class SelveCover(SelveBaseCover):
         self._sent_direction = direction
         if not direction:
             self._finish_estimate()
-        elif not self._start_estimate(direction):
+            return
+        if not self._start_estimate(direction):
             self.async_write_ha_state()
+        self._expect_arrival(_end_of(direction))
 
     @callback
     def async_group_moved_to(self, position: int) -> None:
@@ -470,13 +538,13 @@ class SelveCover(SelveBaseCover):
         direction = self._direction_to(target)
         self._last_command = monotonic()
         self._command_count += 1
-        self._sent_direction = direction
-        if direction:
-            self._start_estimate(direction, target)
+        self._sent_direction = direction or None
+        self._track_move_to(direction, target)
 
     @callback
     def async_cancel_plans(self) -> None:
         """Give up a planned stop and a learning run, because of a new command."""
+        self._forget_destination()
         if self._cancel_timed_stop is not None:
             self._cancel_timed_stop()
             self._cancel_timed_stop = None
@@ -492,6 +560,10 @@ class SelveCover(SelveBaseCover):
                 self._follow_run_state(device)
             else:
                 self._follow_reported_state(device)
+        else:
+            # It would be outdated when the reported position is missing again
+            self._forget_destination()
+            self._estimator.set_position(None)
         super()._handle_coordinator_update()
 
     @callback
@@ -501,17 +573,22 @@ class SelveCover(SelveBaseCover):
         previous, self._reported_direction = self._reported_direction, direction
         if direction == previous:
             return
+        is_recent = monotonic() - self._last_command < REPORT_GRACE
         if not direction:
-            self._finish_estimate(ARRIVAL_TOLERANCE)
+            if not is_recent or self._sent_direction in (0, previous):
+                self._finish_estimate(ARRIVAL_TOLERANCE)
+            # Otherwise, it only pauses before it turns to follow a new command
             return
-        is_own = (
-            direction == self._sent_direction
-            and monotonic() - self._last_command < REPORT_GRACE
-        )
+        is_own = is_recent and self._sent_direction in (direction, None)
         # One command causes one movement, so the next one comes from elsewhere
         self._sent_direction = 0
-        if self._estimator.direction != direction and not is_own:
-            self._start_estimate(direction)
+        if not is_own:
+            self._forget_destination()
+            if self._estimator.direction != direction:
+                self._start_estimate(direction)
+        if not self.coordinator.travel_times(self.device_key).configured:
+            # Nobody can calculate where it is on its way
+            self._estimator.set_position(None)
 
     @callback
     def _follow_reported_state(self, device: SelveDevice) -> None:
@@ -536,6 +613,7 @@ class SelveCover(SelveBaseCover):
             self.async_cancel_plans()
             self._forget_position()
         self._end_learning()
+        self._forget_destination()
         if self._cancel_tick is not None:
             self._cancel_tick()
             self._cancel_tick = None
@@ -629,6 +707,7 @@ class SelveCoverGroup(SelveBaseCover):
         position = self._convert(kwargs[ATTR_POSITION])
         await self.coordinator.async_send_command(self.device, CMD_MOVE_TO, position)
         self.coordinator.async_group_moved_to(self.device, position)
+        self.async_write_ha_state()
 
     async def _async_run(self, direction: int) -> None:
         command, _ = self._movement(direction)
