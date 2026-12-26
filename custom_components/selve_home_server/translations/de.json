@@ -204,6 +204,9 @@
     "position_unknown": {
       "message": "Die Position ist noch nicht bekannt. Fahre den Rollladen einmal ganz auf oder ganz zu."
     },
+    "travel_time_too_short": {
+      "message": "Die Laufzeit muss mindestens {minimum} Sekunden betragen. Mit 0 schaltest du die Berechnung ab."
+    },
     "update_failed": {
       "message": "Der Home Server hat unerwartet geantwortet: {error}"
     },

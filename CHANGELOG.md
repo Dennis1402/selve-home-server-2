@@ -2,6 +2,27 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.4.10
+
+- If you moved an iveo cover again at the moment of its planned stop, the calculated position could be wrong afterwards. Now it follows the new movement.
+- If a command fails, the integration now asks for the state right away, because the motor may have moved anyway.
+- If you rename a group on the Home Server, Home Assistant now shows the new name without a reload.
+- Travel times below 3 seconds are now refused. 0 still turns the calculation off.
+- The diagnostics file now also contains the current polling interval, whether the Home Server is busy, and the number of failed requests.
+
+## 1.4.9
+
+This is mostly for commeo covers whose position is calculated:
+
+- If a command fails, a learning run and the expected position now stay as they were, because the cover is still on its old way.
+- A learning run now ends if the cover is moved with the remote control. It goes on if a busy Home Server reports its start late.
+- After a learning run, the position no longer changes by itself.
+
+This is for commeo devices and groups:
+
+- If the name of a device arrives late, it is now always taken over, and earlier failures no longer count.
+- More plain group names, such as "Side", are no longer turned into unreadable characters.
+
 ## 1.4.8
 
 This is only for commeo covers whose position the Home Server does not report, or for which **Estimate positions** is on:

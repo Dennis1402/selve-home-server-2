@@ -204,6 +204,9 @@
     "position_unknown": {
       "message": "The position is not known yet. Open or close the cover completely once."
     },
+    "travel_time_too_short": {
+      "message": "The travel time must be at least {minimum} seconds. 0 turns the calculation off."
+    },
     "update_failed": {
       "message": "The Home Server sent an unexpected answer: {error}"
     },

@@ -402,22 +402,36 @@ class SelveCover(SelveBaseCover):
     async def _async_send(
         self, command: str, value: int | None = None, **expected: Any
     ) -> None:
-        # A timed stop has to notice a newer command that is still on its way
+        self._count_command()
+        await self._async_deliver(command, value, **expected)
+
+    @callback
+    def _count_command(self) -> int:
+        """Return the number of a new command.
+
+        A timed stop has to notice a newer command that is still on its way.
+        """
         self._command_count += 1
+        return self._command_count
+
+    async def _async_deliver(
+        self, command: str, value: int | None = None, **expected: Any
+    ) -> None:
         device = self.device
         if device.position is None:
             # The movement comes from the estimate, not from the server
             expected = {}
         await self.coordinator.async_send_command(device, command, value, **expected)
-        # A failed command moves nothing, so no report can follow from it
+        # If a failed command moves the motor anyway, the report of the server is
+        # treated like a movement that was started elsewhere
         self._last_command = monotonic()
 
     async def _async_timed_stop(self, _now: datetime) -> None:
         """Stop an iveo motor at its target."""
         self._cancel_timed_stop = None
-        this_command = self._command_count + 1
+        this_command = self._count_command()
         try:
-            await self._async_send(CMD_STOP)
+            await self._async_deliver(CMD_STOP)
         except HomeAssistantError as err:
             if self._command_count != this_command:
                 # There is a newer command, which must not be stopped
@@ -426,8 +440,10 @@ class SelveCover(SelveBaseCover):
             # Better late than at the end, but nobody knows where that is
             self._estimator.set_position(None)
             with contextlib.suppress(HomeAssistantError):
-                await self._async_send(CMD_STOP)
-        self._finish_estimate()
+                await self._async_deliver(CMD_STOP)
+        if self._command_count == this_command:
+            # Otherwise, the estimate already belongs to a newer command
+            self._finish_estimate()
 
     @callback
     def _start_estimate(self, direction: int, target: int | None = None) -> float:
@@ -535,7 +551,7 @@ class SelveCover(SelveBaseCover):
         """Track a movement that a group has started or stopped."""
         self.async_cancel_plans()
         self._last_command = monotonic()
-        self._command_count += 1
+        self._count_command()
         self._sent_direction = direction
         if not direction:
             self._finish_estimate()
@@ -551,7 +567,7 @@ class SelveCover(SelveBaseCover):
         target = self._convert(position)
         direction = self._direction_to(target)
         self._last_command = monotonic()
-        self._command_count += 1
+        self._count_command()
         self._sent_direction = direction or None
         self._track_move_to(direction, target)
 

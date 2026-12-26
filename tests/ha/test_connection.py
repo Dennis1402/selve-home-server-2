@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.selve_home_server.api import SelveRejectedError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -218,6 +219,120 @@ async def test_rejected_command_fails(  # noqa: PLR0917
         await call(hass, service, entity_id("cover", key))
     assert gateway.commands == []
     assert gateway.count("command") == sent
+
+
+@pytest.mark.parametrize("key", ["cm_0000006d", "group_cm_00000002", "iv_01"])
+@pytest.mark.parametrize("failure", ["010002", "drop", "http_500"])
+async def test_state_is_fetched_after_a_failed_command(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    failure: str,
+) -> None:
+    """The motor may have moved anyway, so the server is asked soon and often."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    before = gateway.count("GetStates")
+    assert coordinator.update_interval.total_seconds() == 15
+    if failure == "010002":
+        gateway.reject_code, gateway.reject_next = failure, 1
+    else:
+        gateway.mode = failure
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.close_cover", entity_id("cover", key))
+    gateway.mode = None
+    assert gateway.commands == []
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+    await hass.async_block_till_done()
+    assert gateway.count("GetStates") == before + 1
+    assert coordinator.update_interval.total_seconds() == 2
+
+
+async def test_failed_command_moves_the_motor(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A movement shows up soon, although the server reported an error."""
+    await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    gateway.reject_code, gateway.reject_next = "010002", 1
+    with pytest.raises(HomeAssistantError, match="010002"):
+        await call(hass, "cover.close_cover", cover)
+    assert state_of(hass, cover).state == "open"
+    gateway.devices["01"]["states"]["run_state"] = "2"
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+    await hass.async_block_till_done()
+    assert state_of(hass, cover).state == "closing"
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    "answers",
+    [
+        [asyncio.CancelledError()],
+        # Cancelled while the command is repeated
+        [SelveRejectedError("busy"), asyncio.CancelledError()],
+    ],
+)
+async def test_cancelled_command_does_not_refresh(
+    hass: HomeAssistant, setup: Setup, entity_id: Find, answers: list[BaseException]
+) -> None:
+    """Nothing new is started for a command that was cancelled, e.g. by a reload."""
+    coordinator = (await setup()).runtime_data
+    cover = entity_id("cover", "cm_0000006d")
+    before = coordinator._fast_until
+    with (
+        patch.object(coordinator.client, "async_send_command", side_effect=answers),
+        patch.object(coordinator, "async_request_refresh") as request_refresh,
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await call(hass, "cover.close_cover", cover)
+    request_refresh.assert_not_called()
+    assert coordinator._fast_until == before
+
+
+async def test_failed_refresh_does_not_hide_the_command_error(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The user sees why the command failed, and the log shows the other error."""
+    coordinator = (await setup()).runtime_data
+    cover = entity_id("cover", "cm_0000006d")
+    before = coordinator._fast_until
+    gateway.reject_code, gateway.reject_next = "010002", 1
+    with (
+        patch.object(
+            coordinator, "async_request_refresh", side_effect=RuntimeError("no refresh")
+        ) as request_refresh,
+        pytest.raises(HomeAssistantError, match="010002"),
+    ):
+        await call(hass, "cover.close_cover", cover)
+    request_refresh.assert_awaited_once()
+    assert coordinator._fast_until > before
+    assert "RuntimeError: no refresh" in caplog.text
+
+
+async def test_expected_state_does_not_replace_fetched_state(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The expected state is shown before the refresh, whose result then stays."""
+    coordinator = (await setup()).runtime_data
+    cover = entity_id("cover", "cm_0000006d")
+    seen = []
+
+    async def refresh_at_once() -> None:
+        seen.append(state_of(hass, cover).state)
+        gateway.arrive()
+        await coordinator.async_refresh()
+
+    with patch.object(coordinator, "async_request_refresh", refresh_at_once):
+        await call(hass, "cover.close_cover", cover)
+    assert seen == ["closing"]
+    assert state_of(hass, cover).state == "closed"
 
 
 @pytest.mark.usefixtures("quick")

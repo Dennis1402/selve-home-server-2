@@ -50,11 +50,18 @@ async def async_get_config_entry_diagnostics(
         options[CONF_IVEO_SWITCHES] = [
             hide_in_key(key) for key in options[CONF_IVEO_SWITCHES]
         ]
+    interval = coordinator.update_interval
     return {
         "data": async_redact_data(dict(entry.data), REDACT_ENTRY),
         "options": options,
         "gateway": async_redact_data(info, info.keys() - SAFE_INFO),
         "last_update_success": coordinator.last_update_success,
+        "coordinator": {
+            "is_busy": coordinator.is_busy,
+            "update_interval": interval.total_seconds() if interval else None,
+            "consecutive_failures": coordinator.consecutive_failures,
+            "failed_details": coordinator.failed_details,
+        },
         "recognized": {
             hide_in_key(key): {
                 "kind": device.kind.value,

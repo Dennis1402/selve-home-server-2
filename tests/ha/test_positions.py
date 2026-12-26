@@ -11,9 +11,11 @@ from unittest.mock import patch
 
 import pytest
 
+from custom_components.selve_home_server.api import SelveConnectionError, SelveError
 from custom_components.selve_home_server.travel import CLOSING
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.entity_component import DATA_INSTANCES
 from tests.gateway import Gateway
 
 from .common import Find, Setup, call, position_of, refresh, state_of
@@ -342,6 +344,138 @@ async def test_failed_command_after_the_target(
     await asyncio.sleep(0.2)
     assert names(gateway) == ["moveDown", "stop"]
     assert position_of(hass, cover) is None
+
+
+def hold_stop(
+    monkeypatch: pytest.MonkeyPatch, entry: Any, *answers: SelveError | None
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Answer the next stops like this, and keep the last of them on its way.
+
+    Return an event for its start, and one that lets it finish.
+    """
+    client = entry.runtime_data.client
+    original = client.async_send_command
+    started, release = asyncio.Event(), asyncio.Event()
+    waiting = list(answers)
+
+    async def send(sid: str, command: str, value: int | None = None) -> None:
+        if command == "stop" and waiting:
+            answer = waiting.pop(0)
+            if not waiting:
+                started.set()
+                await release.wait()
+            if answer is not None:
+                raise answer
+        await original(sid, command, value)
+
+    monkeypatch.setattr(client, "async_send_command", send)
+    return started, release
+
+
+@pytest.mark.parametrize(
+    ("service", "data", "state", "position", "sent"),
+    [
+        ("cover.open_cover", {}, "opening", 100, "moveUp"),
+        ("cover.close_cover", {}, "closing", 0, "moveDown"),
+        ("cover.set_cover_position", {"position": 80}, "opening", 80, "moveUp"),
+    ],
+)
+@pytest.mark.parametrize("answer", [None, SelveConnectionError("no answer")])
+async def test_new_command_while_the_planned_stop_is_sent(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    service: str,
+    data: dict[str, Any],
+    state: str,
+    position: int,
+    sent: str,
+    answer: SelveError | None,
+) -> None:
+    """The old stop does not end the new movement, whether it succeeds or fails."""
+    entry = await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    started, release = hold_stop(monkeypatch, entry, answer)
+    await call(hass, "cover.set_cover_position", cover, position=50)
+    await asyncio.wait_for(started.wait(), 2)
+    await call(hass, service, cover, **data)
+    release.set()
+    await asyncio.sleep(0.05)
+    assert state_of(hass, cover).state == state
+    await asyncio.sleep(1.7)
+    assert position_of(hass, cover) == position
+    # Only the first stop is an old one, and it is not repeated after an error
+    old_stop = ["stop"] if answer is None else []
+    new_stop = ["stop"] if data else []
+    assert names(gateway) == ["moveDown", sent, *old_stop, *new_stop]
+    assert "was not stopped in time" not in caplog.text
+
+
+@pytest.mark.parametrize("answer", [None, SelveConnectionError("no answer")])
+async def test_new_command_while_the_planned_stop_is_repeated(
+    hass: HomeAssistant,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: SelveError | None,
+) -> None:
+    """The second attempt does not end the new movement either."""
+    entry = await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    error = SelveConnectionError("no answer")
+    started, release = hold_stop(monkeypatch, entry, error, answer)
+    await call(hass, "cover.set_cover_position", cover, position=50)
+    await asyncio.wait_for(started.wait(), 2)
+    await call(hass, "cover.open_cover", cover)
+    release.set()
+    await asyncio.sleep(0.05)
+    assert state_of(hass, cover).state == "opening"
+    await asyncio.sleep(2.2)
+    assert (position_of(hass, cover), state_of(hass, cover).state) == (100, "open")
+
+
+@pytest.mark.parametrize("value", [0.1, 2.9])
+async def test_travel_time_that_is_too_short(
+    hass: HomeAssistant, setup: Setup, entity_id: Find, value: float
+) -> None:
+    """No cover is that fast, so the value is refused and the old one stays."""
+    await setup()
+    number = entity_id("number", "iv_01_opening_time")
+    await call(hass, "number.set_value", number, value=20)
+    with pytest.raises(ServiceValidationError, match="at least 3 seconds") as error:
+        await call(hass, "number.set_value", number, value=value)
+    assert error.value.translation_key == "travel_time_too_short"
+    assert float(state_of(hass, number).state) == 20
+
+
+@pytest.mark.parametrize("value", [-0.1, -20])
+async def test_negative_travel_time(
+    hass: HomeAssistant, setup: Setup, entity_id: Find, value: float
+) -> None:
+    """The entity refuses it too, not only the range check of the service."""
+    await setup()
+    number = entity_id("number", "iv_01_opening_time")
+    await call(hass, "number.set_value", number, value=20)
+    entity: Any = hass.data[DATA_INSTANCES]["number"].get_entity(number)
+    with pytest.raises(ServiceValidationError, match="at least 3 seconds") as error:
+        await entity.async_set_native_value(value)
+    assert error.value.translation_key == "travel_time_too_short"
+    assert float(state_of(hass, number).state) == 20
+
+
+@pytest.mark.parametrize("value", [0, 3, 300])
+async def test_allowed_travel_times(
+    hass: HomeAssistant, setup: Setup, entity_id: Find, value: float
+) -> None:
+    """0 turns the calculation off, and the shortest time is allowed."""
+    await setup()
+    number = entity_id("number", "iv_01_opening_time")
+    await call(hass, "number.set_value", number, value=20)
+    await call(hass, "number.set_value", number, value=value)
+    assert float(state_of(hass, number).state) == value
 
 
 COVER = "custom_components.selve_home_server.cover"

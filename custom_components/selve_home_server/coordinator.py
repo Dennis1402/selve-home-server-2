@@ -141,6 +141,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self.client = client
         self.raw_states: list[Any] = []
         self._details: dict[str, DeviceDetails] = {}
+        self._group_names: dict[str, str] = {}
         self._attempts: dict[str, int] = {}
         self._next_attempts: dict[str, float] = {}
         self._failures = 0
@@ -193,6 +194,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._gap_started = None
         await self._async_load_details()
         devices = self._keep_positions(self._parse())
+        self._async_sync_group_names(devices)
         moving = any(device.run_state for device in devices.values())
         fast = BUSY_SCAN_INTERVAL if self.is_busy else FAST_SCAN_INTERVAL
         self.update_interval = (
@@ -206,6 +208,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def is_busy(self) -> bool:
         """Return True for a while after an answer that took long."""
         return monotonic() < self._busy_until
+
+    @property
+    def consecutive_failures(self) -> int:
+        """Return how often in a row an update has failed, without short gaps."""
+        return self._failures
+
+    @property
+    def failed_details(self) -> int:
+        """Return how many devices still have no details after a failed attempt."""
+        return len(self._attempts)
 
     async def _async_get_states(self) -> list[Any]:
         """Return the state of all devices, and note if the server is busy."""
@@ -349,8 +361,19 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             self._next_attempts[key] = monotonic() + min(pause, MAX_DETAILS_PAUSE)
 
     @callback
+    def _async_sync_group_names(self, devices: dict[str, SelveDevice]) -> None:
+        """Take over the names of groups that were renamed on the server."""
+        for key, device in devices.items():
+            if not device.is_group or not device.name:
+                continue
+            # Before the first update, the devices get their names when they are added
+            if self.data is not None and self._group_names.get(key) != device.name:
+                self._async_rename_device(key, device.name)
+            self._group_names[key] = device.name
+
+    @callback
     def _async_rename_device(self, key: str, name: str) -> None:
-        """Set a name that arrived after the device was created."""
+        """Set a name that arrived or changed after the device was created."""
         registry = dr.async_get(self.hass)
         device = registry.async_get_device_by_identifier(
             (DOMAIN, f"{self.config_entry.unique_id}_{key}"),
@@ -391,6 +414,33 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         value: int | None = None,
         **expected: Any,
     ) -> None:
+        """Send a command, and fetch the state soon and often afterwards.
+
+        A cancelled command, e.g. during a reload, does not start a new request.
+        """
+        try:
+            await self._async_send_and_expect(device, command, value, expected)
+        except Exception:
+            # Even a command that failed may have moved the motor
+            self._fast_until = monotonic() + FAST_SCAN_WINDOW
+            try:
+                await self.async_request_refresh()
+            except Exception:
+                # The error of the command is the one that matters
+                _LOGGER.warning(
+                    "The refresh after a failed command failed", exc_info=True
+                )
+            raise
+        self._fast_until = monotonic() + FAST_SCAN_WINDOW
+        await self.async_request_refresh()
+
+    async def _async_send_and_expect(
+        self,
+        device: SelveDevice,
+        command: str,
+        value: int | None,
+        expected: Mapping[str, Any],
+    ) -> None:
         """Send a command, and show the expected state until the next update."""
         try:
             await self._async_send_or_repeat(device, command, value)
@@ -411,14 +461,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_key="command_failed",
                 translation_placeholders={"command": command, "error": str(err)},
             ) from err
-
-        if expected:
-            targets = [device, *(self.members_of(device) if device.is_group else [])]
-            changed = {target.key: replace(target, **expected) for target in targets}
-            self.data = replace(self.data, devices={**self.data.devices, **changed})
-            self.async_update_listeners()
-        self._fast_until = monotonic() + FAST_SCAN_WINDOW
-        await self.async_request_refresh()
+        else:
+            # Before the refresh, so that it cannot overwrite newer data
+            if expected:
+                members = self.members_of(device) if device.is_group else []
+                changed = {
+                    target.key: replace(target, **expected)
+                    for target in (device, *members)
+                }
+                self.data = replace(self.data, devices={**self.data.devices, **changed})
+                self.async_update_listeners()
 
     async def _async_send_or_repeat(
         self, device: SelveDevice, command: str, value: int | None
@@ -497,8 +549,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     @callback
     def async_discard_estimate(self, key: str) -> None:
         """Drop a saved estimate that cannot be continued without travel times."""
-        self._travel[key].pop("position", None)
-        self._async_save_later()
+        if (entry := self._travel.get(key)) is not None:
+            entry.pop("position", None)
+            self._async_save_later()
 
     @callback
     def async_forget_position(self, key: str) -> None:
@@ -523,8 +576,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     async def async_save_now(self) -> None:
         """Write what is still waiting, because a reload reads it right away."""
         if self._travel_changed:
-            self._travel_changed = False
             await self._store.async_save(self._travel)
+            self._travel_changed = False
 
     def saved_position(self, key: str, slot: int) -> int | None:
         """Return a position that the user has saved in Home Assistant."""
