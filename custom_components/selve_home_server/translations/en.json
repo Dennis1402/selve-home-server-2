@@ -83,6 +83,65 @@
       }
     }
   },
+  "device": {
+    "awning_business": {
+      "name": "{system} Awning (commercial) {number}"
+    },
+    "awning_inside": {
+      "name": "{system} Awning (inside) {number}"
+    },
+    "awning_outside": {
+      "name": "{system} Awning (outside) {number}"
+    },
+    "blind_inside": {
+      "name": "{system} Venetian blind (inside) {number}"
+    },
+    "blind_outside": {
+      "name": "{system} Venetian blind (outside) {number}"
+    },
+    "cooling": {
+      "name": "{system} Cooling switch {number}"
+    },
+    "cover": {
+      "name": "{system} Drive {number}"
+    },
+    "folding_shutter": {
+      "name": "{system} Folding shutter {number}"
+    },
+    "group": {
+      "name": "{system} Group {number}"
+    },
+    "heating": {
+      "name": "{system} Heating switch {number}"
+    },
+    "iveo_plug": {
+      "name": "{system} Plug {number}"
+    },
+    "light_dusk": {
+      "name": "{system} Light switch (dusk) {number}"
+    },
+    "light_night": {
+      "name": "{system} Light switch (night) {number}"
+    },
+    "plug": {
+      "name": "{system} Plug {number}"
+    },
+    "roller_shutter": {
+      "name": "{system} Roller shutter {number}"
+    },
+    "sensor": {
+      "name": "{system} Sensor {number}"
+    },
+    "switch": {
+      "name": "{system} Switch {number}"
+    },
+    "switch_sun": {
+      "name": "{system} Switch (sun) {number}"
+    },
+    "window": {
+      "name": "{system} Window {number}"
+    }
+  },
   "entity": {
     "binary_sensor": {
       "emergency": {
@@ -188,6 +247,9 @@
     },
     "command_failed": {
       "message": "The Home Server did not accept the command {command}: {error}"
+    },
+    "command_superseded": {
+      "message": "The command {command} was not sent, because a newer one has replaced it."
     },
     "invalid_auth": {
       "message": "The Home Server rejects the password."

@@ -77,26 +77,48 @@ class TravelEstimator:
             self._position = self.position(now)
         self._direction = 0
 
+    def stop_by_command(self, now: float, tolerance: float) -> None:
+        """Stop a cover that does not know its target, and runs until it is told.
+
+        If the command comes later than the tolerance in seconds, the cover has moved
+        on past its target in the meantime.
+        """
+        is_late = self._direction and now - self._arrival > tolerance
+        # From an unknown start, the target is always the end
+        if is_late and self._position is not None:
+            self.set_position(self._travelled(now))
+        else:
+            self.stop(now)
+
     def position(self, now: float) -> float | None:
         """Return the position, or None as long as it is unknown."""
         if not self._direction:
             return self._position
         if self.remaining(now) <= 0:
             return self._target
-        if self._position is None:
-            return None
-        moved = (now - self._started) / self._full_time * 100
-        return min(100.0, max(0.0, self._position + self._direction * moved))
+        return self._travelled(now)
 
     def remaining(self, now: float) -> float:
         """Return the seconds until the current movement ends."""
         if not self._direction:
             return 0.0
+        return max(0.0, self._arrival - now)
+
+    def _travelled(self, now: float) -> float | None:
+        """Return the position after the time since the start, whatever the target."""
+        if self._position is None:
+            return None
+        moved = (now - self._started) / self._full_time * 100
+        return min(100.0, max(0.0, self._position + self._direction * moved))
+
+    @property
+    def _arrival(self) -> float:
+        """Return the time at which the current movement reaches its target."""
         if self._position is None or self._target is None:
             duration = self._full_time
         else:
             duration = abs(self._target - self._position) / 100 * self._full_time
-        return max(0.0, self._started + duration - now)
+        return self._started + duration
 
     @property
     def _full_time(self) -> float:

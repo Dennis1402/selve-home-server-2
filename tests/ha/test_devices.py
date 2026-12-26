@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -10,7 +13,14 @@ from aiohttp import web
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.selve_home_server import entity
 from custom_components.selve_home_server.const import DOMAIN
+from custom_components.selve_home_server.entity import MODELS, model_name
+from custom_components.selve_home_server.models import (
+    DeviceKind,
+    SelveDevice,
+    SelveSystem,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -85,6 +95,91 @@ async def test_registry(
     assert all(d.via_device_id == hub.id for d in devices if d is not hub)
     # iveo devices cannot be asked for a name
     assert gateway.count("GetConfig") == 7
+
+
+@pytest.mark.parametrize(
+    ("language", "shutter", "drive"),
+    [
+        ("en", "commeo Roller shutter 09", "iveo Drive 04"),
+        ("de", "commeo Rollladen 09", "iveo Antrieb 04"),
+    ],
+)
+async def test_devices_without_a_name(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    language: str,
+    shutter: str,
+    drive: str,
+) -> None:
+    """The name is translated, and the model is always in English."""
+    hass.config.language = language
+    # The simulated server has no configuration for this one
+    gateway.devices["09"] = motor("09", "00000099", "5", "0")
+    entry = await setup()
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    models = {device.name: device.model for device in devices}
+    assert models[shutter] == models["Schlafzimmer links"] == "commeo Roller shutter"
+    assert models[drive] == "iveo Drive"
+    assert models["Alle Rollläden"] == "commeo Group"
+    assert models["Adapter Plug"] == "commeo Plug"
+    assert models["Wetter"] == "commeo Sensor"
+
+
+@pytest.mark.parametrize(
+    ("changes", "model"),
+    [
+        ({"profile": 0}, "commeo Venetian blind (inside)"),
+        ({"profile": 1}, "commeo Venetian blind (outside)"),
+        ({"profile": 2}, "commeo Awning (inside)"),
+        ({"profile": 3}, "commeo Awning (outside)"),
+        ({"profile": 4}, "commeo Awning (commercial)"),
+        ({"profile": 5}, "commeo Roller shutter"),
+        ({"profile": 6}, "commeo Window"),
+        ({"profile": 7}, "commeo Folding shutter"),
+        ({"profile": 16}, "commeo Light switch (night)"),
+        ({"profile": 17}, "commeo Light switch (dusk)"),
+        ({"profile": 18}, "commeo Heating switch"),
+        ({"profile": 19}, "commeo Cooling switch"),
+        ({"profile": 20}, "commeo Switch"),
+        ({"profile": 21}, "commeo Switch (sun)"),
+        # A profile that nobody knows yet
+        ({"profile": 99}, "commeo Drive"),
+        ({"kind": DeviceKind.SWITCH}, "commeo Switch"),
+        ({"kind": DeviceKind.SENSOR}, "commeo Sensor"),
+        ({"kind": DeviceKind.SWITCH, "hardware": "20", "profile": 16}, "commeo Plug"),
+        ({"is_group": True}, "commeo Group"),
+        ({"system": SelveSystem.IVEO}, "iveo Drive"),
+        ({"system": SelveSystem.IVEO, "kind": DeviceKind.SWITCH}, "iveo Plug"),
+        ({"system": SelveSystem.IVEO, "is_group": True}, "iveo Group"),
+    ],
+)
+def test_model(changes: dict[str, Any], model: str) -> None:
+    """Every kind of device has an English model."""
+    device = SelveDevice(
+        key="x",
+        sid="01",
+        address="1",
+        system=SelveSystem.COMMEO,
+        kind=DeviceKind.COVER,
+    )
+    assert model_name(replace(device, **changes)) == model
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_every_model_has_a_translated_name(language: str) -> None:
+    """No device shows a translation key as its name."""
+    path = Path(entity.__file__).parent / "translations" / f"{language}.json"
+    names = {
+        key: value["name"]
+        for key, value in json.loads(path.read_text("utf-8"))["device"].items()
+    }
+    assert names.keys() == MODELS.keys()
+    for key, name in names.items():
+        assert name.startswith("{system} ")
+        assert name.endswith(" {number}")
+        if language == "en":
+            assert name == f"{{system}} {MODELS[key]} {{number}}"
 
 
 @pytest.mark.parametrize(
@@ -297,7 +392,8 @@ async def test_name_that_arrives_much_later(
     for _ in range(3):
         await refresh(hass, entry)
     # The others do not have to wait for it
-    assert {"commeo Rollladen 01", "Schlafzimmer rechts", "Heizung"} <= names()
+    fallback = "commeo Roller shutter 01"
+    assert {fallback, "Schlafzimmer rechts", "Heizung"} <= names()
 
     # During the pause, nobody asks
     count = len(asked)
@@ -311,7 +407,7 @@ async def test_name_that_arrives_much_later(
     monkeypatch.setattr(entry.runtime_data, "_next_attempts", {})
     await refresh(hass, entry)
     assert "Schlafzimmer links" in names()
-    assert "commeo Rollladen 01" not in names()
+    assert fallback not in names()
 
 
 async def test_names_after_an_interruption(

@@ -14,41 +14,53 @@ from .const import DOMAIN, MANUFACTURER
 from .coordinator import SelveConfigEntry, SelveCoordinator
 from .models import ActuatorProfile, DeviceKind, SelveDevice, SelveSystem
 
-_PROFILE_MODELS = {
-    ActuatorProfile.BLIND_INSIDE: "Jalousie innen",
-    ActuatorProfile.BLIND_OUTSIDE: "Jalousie außen",
-    ActuatorProfile.AWNING_INSIDE: "Markise innen",
-    ActuatorProfile.AWNING_OUTSIDE: "Markise außen",
-    ActuatorProfile.AWNING_BUSINESS: "Markise Gewerbe",
-    ActuatorProfile.ROLLER_SHUTTER: "Rollladen",
-    ActuatorProfile.WINDOW: "Fenster",
-    ActuatorProfile.FOLDING_SHUTTER: "Faltladen",
-    ActuatorProfile.LIGHT_NIGHT: "Schaltaktor Licht (Nacht)",
-    ActuatorProfile.LIGHT_DUSK: "Schaltaktor Licht (Dämmerung)",
-    ActuatorProfile.HEATING: "Schaltaktor Heizung",
-    ActuatorProfile.COOLING: "Schaltaktor Kühlung",
-    ActuatorProfile.SWITCH: "Schaltaktor",
-    ActuatorProfile.SWITCH_SUN: "Schaltaktor (Sonne)",
+_PROFILE_KEYS: dict[int | None, str] = {
+    profile: profile.name.lower() for profile in ActuatorProfile
 }
-_KIND_MODELS = {
-    DeviceKind.COVER: "Antrieb",
-    DeviceKind.SWITCH: "Schaltaktor",
-    DeviceKind.SENSOR: "Sensor",
+# Models in English. The keys also select the translated name of a device without one.
+MODELS = {
+    "blind_inside": "Venetian blind (inside)",
+    "blind_outside": "Venetian blind (outside)",
+    "awning_inside": "Awning (inside)",
+    "awning_outside": "Awning (outside)",
+    "awning_business": "Awning (commercial)",
+    "roller_shutter": "Roller shutter",
+    "window": "Window",
+    "folding_shutter": "Folding shutter",
+    "light_night": "Light switch (night)",
+    "light_dusk": "Light switch (dusk)",
+    "heating": "Heating switch",
+    "cooling": "Cooling switch",
+    "switch": "Switch",
+    "switch_sun": "Switch (sun)",
+    "group": "Group",
+    "plug": "Plug",
+    "iveo_plug": "Plug",
+    "cover": "Drive",
+    "sensor": "Sensor",
 }
+
+
+def model_key(device: SelveDevice) -> str:
+    """Return the key of the model of a device."""
+    if device.is_group:
+        return "group"
+    if device.is_plug:
+        return "plug"
+    if (key := _PROFILE_KEYS.get(device.profile)) is not None:
+        return key
+    if device.system is SelveSystem.IVEO and device.kind is DeviceKind.SWITCH:
+        return "iveo_plug"
+    return device.kind.value
+
+
+def _system_name(device: SelveDevice) -> str:
+    return "commeo" if device.system is SelveSystem.COMMEO else "iveo"
 
 
 def model_name(device: SelveDevice) -> str:
-    """Return the model shown for a device, such as "commeo Rollladen"."""
-    system = "commeo" if device.system is SelveSystem.COMMEO else "iveo"
-    if device.is_group:
-        return f"{system} Gruppe"
-    if device.is_plug:
-        return f"{system} Zwischenstecker"
-    if device.profile in list(ActuatorProfile):
-        return f"{system} {_PROFILE_MODELS[ActuatorProfile(device.profile)]}"
-    if device.system is SelveSystem.IVEO and device.kind is DeviceKind.SWITCH:
-        return f"{system} Steckdose"
-    return f"{system} {_KIND_MODELS[device.kind]}"
+    """Return the model shown for a device, such as "commeo Roller shutter"."""
+    return f"{_system_name(device)} {MODELS[model_key(device)]}"
 
 
 @callback
@@ -111,15 +123,31 @@ class SelveEntity(CoordinatorEntity[SelveCoordinator]):
         self._attr_unique_id = f"{base}_{key}" if key else base
         if key is None:
             self._attr_name = None
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, base)},
-            manufacturer=MANUFACTURER,
-            model=model_name(device),
-            name=device.name or f"{model_name(device)} {device.sid}",
-            serial_number=None if device.is_group else device.address,
-            sw_version=device.firmware,
-            via_device_id=coordinator.hub_id,
-        )
+        if device.name:
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, base)},
+                manufacturer=MANUFACTURER,
+                model=model_name(device),
+                name=device.name,
+                serial_number=None if device.is_group else device.address,
+                sw_version=device.firmware,
+                via_device_id=coordinator.hub_id,
+            )
+        else:
+            # Home Assistant translates it into the language of the system
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, base)},
+                manufacturer=MANUFACTURER,
+                model=model_name(device),
+                serial_number=None if device.is_group else device.address,
+                sw_version=device.firmware,
+                translation_key=model_key(device),
+                translation_placeholders={
+                    "system": _system_name(device),
+                    "number": device.sid,
+                },
+                via_device_id=coordinator.hub_id,
+            )
 
     @property
     def device(self) -> SelveDevice:

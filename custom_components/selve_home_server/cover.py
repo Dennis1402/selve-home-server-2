@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 import contextlib
 from datetime import datetime, timedelta
+from functools import partial
+from itertools import count
 import logging
 from time import monotonic
 from typing import Any
@@ -19,6 +22,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
+from .api import SelveSupersededError
 from .const import (
     CMD_DOWN,
     CMD_MOVE_TO,
@@ -43,7 +47,9 @@ from .travel import CLOSING, OPENING
 
 _LOGGER = logging.getLogger(__name__)
 
-PARALLEL_UPDATES = 1
+# The client sends one command at a time, and lets a stop go first. With a limit here,
+# the stop would not even get there while an older command waits.
+PARALLEL_UPDATES = 0
 
 # The constant in homeassistant.components.cover is deprecated, and the enum that
 # replaces it does not exist in all supported versions
@@ -54,6 +60,8 @@ TICK = timedelta(seconds=1)
 REPORT_GRACE = 10.0
 # A motor that stops this many seconds early has reached its target
 ARRIVAL_TOLERANCE = 3.0
+# A planned stop that is later than this many seconds has missed its target
+STOP_TOLERANCE = 0.1
 
 DEVICE_CLASSES = {
     ActuatorProfile.BLIND_INSIDE: CoverDeviceClass.BLIND,
@@ -156,6 +164,11 @@ class SelveCover(SelveBaseCover):
         self._estimator = coordinator.estimator(device.key)
         self._cancel_tick: CALLBACK_TYPE | None = None
         self._cancel_timed_stop: CALLBACK_TYPE | None = None
+        self._plan_id = 0
+        # The planned stop is on its way, or waits for the result of a newer command
+        self._is_stop_open = False
+        # The number of the planned stop while it is on its way
+        self._stop_command: int | None = None
         self._reported_direction = self._direction_of(device)
         # None is a movement in an unknown direction
         self._sent_direction: int | None = 0
@@ -163,7 +176,8 @@ class SelveCover(SelveBaseCover):
         self._cancel_arrival_check: CALLBACK_TYPE | None = None
         self._last_reported = device.reported_closed
         self._last_command = 0.0
-        self._command_count = 0
+        self._command_numbers = count(1)
+        self._latest_command = 0
         self._learning_direction = 0
         self._learning_started = 0.0
         self._cancel_learning_timeout: CALLBACK_TYPE | None = None
@@ -312,7 +326,7 @@ class SelveCover(SelveBaseCover):
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop the cover."""
         await self._async_send_instead(CMD_STOP, run_state=RunState.STOPPED)
-        self._finish_estimate()
+        self._finish_estimate(by_command=True)
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move the cover to a position."""
@@ -370,31 +384,60 @@ class SelveCover(SelveBaseCover):
         duration = self._start_estimate(direction, target)
         self._expect_arrival(_end_of(direction))
         if target is not None:
-            self._cancel_timed_stop = async_call_later(
-                self.hass, duration, self._async_timed_stop
-            )
+            self._plan_stop(duration)
+
+    @callback
+    def _plan_stop(self, delay: float, plan_id: int | None = None) -> None:
+        self._is_stop_open = False
+        self._plan_id = self.coordinator.async_plan_stop(
+            self.device_key, delay, plan_id
+        )
+        self._cancel_timed_stop = async_call_later(
+            self.hass, delay, partial(self._async_timed_stop, self._plan_id)
+        )
+
+    @callback
+    def _restore_planned_stop(self) -> None:
+        """Plan the stop again, because the motor is still on its old way.
+
+        It keeps its ID. So it is dropped if another movement was sent after all.
+        """
+        if self._stop_command is not None:
+            # It is already on its way, and has to end the movement again
+            self._latest_command = self._stop_command
+            return
+        remaining = self._estimator.remaining(monotonic())
+        if not remaining:
+            # The motor has already passed its target
+            self._estimator.set_position(None)
+        self._plan_stop(remaining, self._plan_id)
+
+    @callback
+    def _cancel_planned_stop(self) -> bool:
+        """Cancel the planned stop. Return False if there was none."""
+        if self._cancel_timed_stop is None:
+            return False
+        self._cancel_timed_stop()
+        self._cancel_timed_stop = None
+        self.coordinator.async_forget_stop(self.device_key, self._plan_id)
+        return True
 
     async def _async_send_instead(self, command: str, **expected: Any) -> None:
         """Send a command that replaces a planned stop.
 
-        If it fails, the motor is still on its old way, and has to be stopped there.
+        If it fails or is cancelled, the motor is still on its old way, and has to be
+        stopped there. If there is an even newer command by then, that one takes care
+        of the stop. Once the entity is removed, no stop is open anymore.
         """
-        was_planned = self._cancel_timed_stop is not None
-        if self._cancel_timed_stop is not None:
+        if self._cancel_planned_stop():
             # It must not stop the motor while the new command is on its way
-            self._cancel_timed_stop()
-            self._cancel_timed_stop = None
+            self._is_stop_open = True
+        this_command = self._count_command()
         try:
-            await self._async_send(command, **expected)
-        except HomeAssistantError:
-            if was_planned and self._cancel_timed_stop is None:
-                remaining = self._estimator.remaining(monotonic())
-                if not remaining:
-                    # The motor has already passed its target
-                    self._estimator.set_position(None)
-                self._cancel_timed_stop = async_call_later(
-                    self.hass, remaining, self._async_timed_stop
-                )
+            await self._async_deliver(command, **expected)
+        except (HomeAssistantError, asyncio.CancelledError):
+            if self._is_stop_open and self._latest_command == this_command:
+                self._restore_planned_stop()
             raise
         # The old plans end only now, like a stop that was planned in the meantime
         self.async_cancel_plans()
@@ -411,39 +454,62 @@ class SelveCover(SelveBaseCover):
 
         A timed stop has to notice a newer command that is still on its way.
         """
-        self._command_count += 1
-        return self._command_count
+        self._latest_command = next(self._command_numbers)
+        return self._latest_command
 
     async def _async_deliver(
-        self, command: str, value: int | None = None, **expected: Any
+        self,
+        command: str,
+        value: int | None = None,
+        *,
+        plan_id: int | None = None,
+        **expected: Any,
     ) -> None:
         device = self.device
         if device.position is None:
             # The movement comes from the estimate, not from the server
             expected = {}
-        await self.coordinator.async_send_command(device, command, value, **expected)
+        await self.coordinator.async_send_command(
+            device, command, value, plan_id=plan_id, **expected
+        )
         # If a failed command moves the motor anyway, the report of the server is
         # treated like a movement that was started elsewhere
         self._last_command = monotonic()
 
-    async def _async_timed_stop(self, _now: datetime) -> None:
+    async def _async_timed_stop(self, plan_id: int, _now: datetime) -> None:
         """Stop an iveo motor at its target."""
         self._cancel_timed_stop = None
-        this_command = self._count_command()
+        self._is_stop_open = True
+        this_command = self._stop_command = self._count_command()
+        # Updates may go on, because the stop goes before them from now on
+        self.coordinator.async_forget_stop(self.device_key, plan_id)
         try:
-            await self._async_deliver(CMD_STOP)
-        except HomeAssistantError as err:
-            if self._command_count != this_command:
-                # There is a newer command, which must not be stopped
-                return
-            _LOGGER.warning("%s was not stopped in time: %s", self.entity_id, err)
-            # Better late than at the end, but nobody knows where that is
-            self._estimator.set_position(None)
-            with contextlib.suppress(HomeAssistantError):
-                await self._async_deliver(CMD_STOP)
-        if self._command_count == this_command:
+            try:
+                await self._async_deliver(CMD_STOP, plan_id=plan_id)
+            except HomeAssistantError as err:
+                if self._latest_command != this_command or not self._is_stop_open:
+                    # There is a newer command, which must not be stopped
+                    return
+                # Better late than at the end, but nobody knows where that is
+                self._estimator.set_position(None)
+                if not isinstance(err.__cause__, SelveSupersededError):
+                    _LOGGER.warning(
+                        "%s was not stopped in time: %s", self.entity_id, err
+                    )
+                    with contextlib.suppress(HomeAssistantError):
+                        await self._async_deliver(CMD_STOP, plan_id=plan_id)
+        except asyncio.CancelledError:
+            # Also if the second attempt is cancelled
+            if self._latest_command == this_command:
+                self._is_stop_open = False
+            raise
+        finally:
+            if self._stop_command == this_command:
+                self._stop_command = None
+        self._is_stop_open = False
+        if self._latest_command == this_command:
             # Otherwise, the estimate already belongs to a newer command
-            self._finish_estimate()
+            self._finish_estimate(by_command=True)
 
     @callback
     def _start_estimate(self, direction: int, target: int | None = None) -> float:
@@ -467,16 +533,25 @@ class SelveCover(SelveBaseCover):
         """Show the progress of a movement."""
         if self._estimator.remaining(monotonic()) > 0:
             self.async_write_ha_state()
-        elif self._cancel_timed_stop is None:
+        elif self._cancel_timed_stop is None and not self._is_stop_open:
             self._finish_estimate()
 
     @callback
-    def _finish_estimate(self, tolerance: float = 0) -> None:
-        """End the movement and keep the position that was reached."""
+    def _finish_estimate(
+        self, tolerance: float = 0, *, by_command: bool = False
+    ) -> None:
+        """End the movement and keep the position that was reached.
+
+        An iveo motor does not know its target. So if it was stopped by a command, the
+        time of the command decides where it is.
+        """
         if self._cancel_tick is not None:
             self._cancel_tick()
             self._cancel_tick = None
-        self._estimator.stop(monotonic(), tolerance)
+        if by_command and not self.device.has_feedback:
+            self._estimator.stop_by_command(monotonic(), STOP_TOLERANCE)
+        else:
+            self._estimator.stop(monotonic(), tolerance)
         if self._destination is not None and self._estimator.position(0) is None:
             self._estimator.set_position(self._destination)
         self._forget_destination()
@@ -554,7 +629,7 @@ class SelveCover(SelveBaseCover):
         self._count_command()
         self._sent_direction = direction
         if not direction:
-            self._finish_estimate()
+            self._finish_estimate(by_command=True)
             return
         if not self._start_estimate(direction):
             self.async_write_ha_state()
@@ -575,9 +650,8 @@ class SelveCover(SelveBaseCover):
     def async_cancel_plans(self) -> None:
         """Give up a planned stop and a learning run, because of a new command."""
         self._forget_destination()
-        if self._cancel_timed_stop is not None:
-            self._cancel_timed_stop()
-            self._cancel_timed_stop = None
+        self._cancel_planned_stop()
+        self._is_stop_open = False
         self.async_cancel_learning()
 
     @callback
@@ -642,7 +716,7 @@ class SelveCover(SelveBaseCover):
 
     async def async_will_remove_from_hass(self) -> None:
         """Cancel timers."""
-        if self._cancel_timed_stop is not None:
+        if self._cancel_timed_stop is not None or self._is_stop_open:
             # Nobody will stop the motor anymore, so its position is unknown
             self.async_cancel_plans()
             self._forget_position()

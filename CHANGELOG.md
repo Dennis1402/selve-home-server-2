@@ -2,6 +2,13 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.5.0
+
+- Stop now goes first. It no longer waits behind other commands and queries that are still in the queue.
+- If you stop a cover or move it again while an older command for it is still waiting, the older one is no longer sent. The action that sent it then reports that it was replaced. This also applies to a group if the new command is for one of its covers.
+- iveo covers stop more accurately at positions such as 50 %, because the regular query no longer gets in the way of the planned stop. If the stop is late anyway, the position now shows how far the cover has really moved.
+- The model on the device page is now in English, such as "commeo Roller shutter". Devices without a name of their own get one in the language of Home Assistant, so in German they are still called "commeo Rollladen 01", for example.
+
 ## 1.4.10
 
 - If you moved an iveo cover again at the moment of its planned stop, the calculated position could be wrong afterwards. Now it follows the new movement.
