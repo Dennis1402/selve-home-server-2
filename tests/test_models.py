@@ -150,6 +150,11 @@ def test_travel_estimate() -> None:
         ("S8O8Y2hl", "Küche"),
         ("Küche", "Küche"),
         ("Alle Rollladen", "Alle Rollladen"),
+        # A plain name that is also valid base64
+        ("Alle", "Alle"),
+        # Encoded names with a line break at the end, and with an unusual space
+        ("QWxsZQo=", "Alle"),
+        ("QWxsZcKgQXVmYW4=", "Alle Aufan"),
         ("", None),
         (None, None),
         ("a\nb" + "c" * 500, "a b" + "c" * 97),

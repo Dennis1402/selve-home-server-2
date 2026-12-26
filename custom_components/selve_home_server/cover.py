@@ -293,10 +293,7 @@ class SelveCover(SelveBaseCover):
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move the cover to a position."""
         target: int = kwargs[ATTR_POSITION]
-        current = self.current_cover_position
-        direction = 0
-        if current is not None and current != target:
-            direction = OPENING if target > current else CLOSING
+        direction = self._direction_to(target)
 
         if self.device.has_feedback:
             self.async_cancel_plans()
@@ -313,7 +310,7 @@ class SelveCover(SelveBaseCover):
         # iveo motors know no positions, so they are stopped at the right moment
         if target in (0, 100):
             await self._async_run(OPENING if target else CLOSING)
-        elif current is None:
+        elif self.current_cover_position is None:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="position_unknown"
             )
@@ -327,6 +324,13 @@ class SelveCover(SelveBaseCover):
     async def async_close_cover_tilt(self, **kwargs: Any) -> None:
         """Turn the slats one step down."""
         await self._async_send(CMD_STEP_DOWN)
+
+    def _direction_to(self, target: int) -> int:
+        """Return the direction to a position, or 0 if it is reached or unknown."""
+        current = self.current_cover_position
+        if current is None or current == target:
+            return 0
+        return OPENING if target > current else CLOSING
 
     async def _async_run(self, direction: int, target: int | None = None) -> None:
         """Move to the end, or stop at the target after the calculated time."""
@@ -457,6 +461,18 @@ class SelveCover(SelveBaseCover):
             self._finish_estimate()
         elif not self._start_estimate(direction):
             self.async_write_ha_state()
+
+    @callback
+    def async_group_moved_to(self, position: int) -> None:
+        """Track a movement of a group to a position, as SELVE counts it."""
+        self.async_cancel_plans()
+        target = self._convert(position)
+        direction = self._direction_to(target)
+        self._last_command = monotonic()
+        self._command_count += 1
+        self._sent_direction = direction
+        if direction:
+            self._start_estimate(direction, target)
 
     @callback
     def async_cancel_plans(self) -> None:
@@ -610,9 +626,9 @@ class SelveCoverGroup(SelveBaseCover):
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move all members to a position."""
-        await self.coordinator.async_send_command(
-            self.device, CMD_MOVE_TO, self._convert(kwargs[ATTR_POSITION])
-        )
+        position = self._convert(kwargs[ATTR_POSITION])
+        await self.coordinator.async_send_command(self.device, CMD_MOVE_TO, position)
+        self.coordinator.async_group_moved_to(self.device, position)
 
     async def _async_run(self, direction: int) -> None:
         command, _ = self._movement(direction)

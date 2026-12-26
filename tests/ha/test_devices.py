@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from aiohttp import web
 import pytest
 
 from custom_components.selve_home_server.const import DOMAIN
@@ -260,3 +261,66 @@ async def test_name_that_arrives_late(
     await refresh(hass, entry)
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert "Schlafzimmer links" in {device.name for device in devices}
+
+
+@pytest.mark.parametrize("answer", ["error", "nothing"])
+async def test_name_that_arrives_much_later(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+) -> None:
+    """A device gets its name after many failures, with a pause between them."""
+    original = gateway._result
+    asked: list[str] = []
+    is_busy = True
+
+    async def busy(name: str, request: Any) -> Any:
+        if name == "GetConfig":
+            asked.append(request.query["adr"])
+            if is_busy and asked[-1] == "0000006D":
+                if answer == "nothing":
+                    request.transport.close()
+                return web.Response(status=500)
+        return await original(name, request)
+
+    def names() -> set[str | None]:
+        devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        return {device.name for device in devices}
+
+    gateway._result = busy  # type: ignore[method-assign]
+    entry = await setup()
+    for _ in range(3):
+        await refresh(hass, entry)
+    # The others do not have to wait for it
+    assert {"commeo Rollladen 01", "Schlafzimmer rechts", "Heizung"} <= names()
+
+    # During the pause, nobody asks
+    count = len(asked)
+    await refresh(hass, entry)
+    assert len(asked) == count
+
+    monkeypatch.setattr(entry.runtime_data, "_next_attempts", {})
+    await refresh(hass, entry)
+    assert len(asked) > count
+    is_busy = False
+    monkeypatch.setattr(entry.runtime_data, "_next_attempts", {})
+    await refresh(hass, entry)
+    assert "Schlafzimmer links" in names()
+    assert "commeo Rollladen 01" not in names()
+
+
+async def test_pause_between_questions_for_a_name(
+    hass: HomeAssistant, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second question follows at once, the later ones less and less often."""
+    coordinator = (await setup()).runtime_data
+    monkeypatch.setattr(
+        "custom_components.selve_home_server.coordinator.monotonic", lambda: 0.0
+    )
+    pauses = []
+    for _ in range(7):
+        coordinator._delay_details("cm_x")
+        pauses.append(coordinator._next_attempts.get("cm_x", 0.0))
+    assert pauses == [0, 300, 600, 1200, 2400, 3600, 3600]

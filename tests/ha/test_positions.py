@@ -17,6 +17,7 @@ from tests.gateway import Gateway
 
 from .common import Find, Setup, call, position_of, refresh, state_of
 
+COMMEO_GROUP = "group_cm_00000002"
 FAST: dict[str, Any] = {"iv_01": {"opening": 1.0, "closing": 1.0, "position": 100}}
 
 
@@ -178,6 +179,60 @@ async def test_group_moves_its_members(
     await asyncio.sleep(1.2)
     assert gateway.commands[1:] == [("11", "moveDown", None)]
     assert position_of(hass, cover) == position_of(hass, group) == 0
+
+
+async def test_group_position_ends_a_learning_run(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The time of a member that stops halfway must not be saved."""
+    await setup(
+        {"cm_0000006d": {"opening": 1.0, "closing": 1.0, "position": 100}},
+        options={"ignore_position": True},
+    )
+    cover, group = (entity_id("cover", key) for key in ("cm_0000006d", COMMEO_GROUP))
+    await call(hass, "button.press", entity_id("button", "cm_0000006d_learn_start"))
+    finish = entity_id("button", "cm_0000006d_learn_finish")
+    assert state_of(hass, finish).state != "unavailable"
+    await call(hass, "cover.set_cover_position", group, position=50)
+    assert state_of(hass, finish).state == "unavailable"
+    assert position_of(hass, cover) is None
+
+
+async def test_group_position_of_calculated_members(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Every member moves in its own direction, and to the same position."""
+    keys = "cm_0000006d", "cm_0000006e"
+    times = {"opening": 1.0, "closing": 1.0}
+    await setup(
+        {key: {**times, "position": 100 * i} for i, key in enumerate(keys)},
+        options={"ignore_position": True},
+    )
+    covers = [entity_id("cover", key) for key in keys]
+    group = entity_id("cover", COMMEO_GROUP)
+    await call(hass, "cover.set_cover_position", group, position=40)
+    assert [state_of(hass, c).state for c in covers] == ["opening", "closing"]
+    await asyncio.sleep(1.2)
+    # commeo motors stop by themselves
+    assert gateway.commands == [("10", "moveTo", 60)]
+    assert [position_of(hass, c) for c in (*covers, group)] == [40, 40, 40]
+
+
+async def test_failed_group_position_changes_nothing(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the server refuses the command, a learning run goes on."""
+    await setup(
+        {"cm_0000006d": {"opening": 1.0, "closing": 1.0, "position": 100}},
+        options={"ignore_position": True},
+    )
+    await call(hass, "button.press", entity_id("button", "cm_0000006d_learn_start"))
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        group = entity_id("cover", COMMEO_GROUP)
+        await call(hass, "cover.set_cover_position", group, position=50)
+    finish = entity_id("button", "cm_0000006d_learn_finish")
+    assert state_of(hass, finish).state != "unavailable"
 
 
 async def test_stop_fails_once(
