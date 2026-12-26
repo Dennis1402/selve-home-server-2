@@ -246,8 +246,8 @@ class SelveCover(SelveBaseCover):
                 translation_domain=DOMAIN, translation_key="learning_needs_end"
             )
         direction = OPENING if self.is_closed else CLOSING
-        self._sent_direction = direction
         await self._async_send_instead(self._movement(direction)[0])
+        self._sent_direction = direction
         self._learning_started = monotonic()
         self._learning_direction = direction
         # Until the end is reached, nobody knows where the cover is
@@ -269,6 +269,7 @@ class SelveCover(SelveBaseCover):
                 translation_domain=DOMAIN, translation_key="learning_too_short"
             )
         self._end_learning()
+        self._forget_destination()
         position = _end_of(direction)
         self._estimator.set_position(position)
         times = {"opening" if direction == OPENING else "closing": duration}
@@ -284,6 +285,8 @@ class SelveCover(SelveBaseCover):
 
     async def _async_learning_timed_out(self, _now: datetime) -> None:
         self._cancel_learning_timeout = None
+        # After such a long time, no arrival is expected anymore
+        self._forget_destination()
         self.async_cancel_learning()
 
     @callback
@@ -317,10 +320,11 @@ class SelveCover(SelveBaseCover):
         direction = self._direction_to(target)
 
         if self.device.has_feedback:
-            self.async_cancel_plans()
-            self._sent_direction = direction or None
             expected = {"run_state": self._movement(direction)[1]} if direction else {}
             await self._async_send(CMD_MOVE_TO, self._convert(target), **expected)
+            # If the command fails, the motor is still on its old way
+            self.async_cancel_plans()
+            self._sent_direction = direction or None
             self._track_move_to(direction, target)
             return
 
@@ -360,9 +364,9 @@ class SelveCover(SelveBaseCover):
 
     async def _async_run(self, direction: int, target: int | None = None) -> None:
         """Move to the end, or stop at the target after the calculated time."""
-        self._sent_direction = direction
         command, run_state = self._movement(direction)
         await self._async_send_instead(command, run_state=run_state)
+        self._sent_direction = direction
         duration = self._start_estimate(direction, target)
         self._expect_arrival(_end_of(direction))
         if target is not None:
@@ -376,7 +380,10 @@ class SelveCover(SelveBaseCover):
         If it fails, the motor is still on its old way, and has to be stopped there.
         """
         was_planned = self._cancel_timed_stop is not None
-        self.async_cancel_plans()
+        if self._cancel_timed_stop is not None:
+            # It must not stop the motor while the new command is on its way
+            self._cancel_timed_stop()
+            self._cancel_timed_stop = None
         try:
             await self._async_send(command, **expected)
         except HomeAssistantError:
@@ -389,19 +396,21 @@ class SelveCover(SelveBaseCover):
                     self.hass, remaining, self._async_timed_stop
                 )
             raise
-        # Another entity may have planned a stop while this command was waiting
+        # The old plans end only now, like a stop that was planned in the meantime
         self.async_cancel_plans()
 
     async def _async_send(
         self, command: str, value: int | None = None, **expected: Any
     ) -> None:
-        self._last_command = monotonic()
+        # A timed stop has to notice a newer command that is still on its way
         self._command_count += 1
         device = self.device
         if device.position is None:
             # The movement comes from the estimate, not from the server
             expected = {}
         await self.coordinator.async_send_command(device, command, value, **expected)
+        # A failed command moves nothing, so no report can follow from it
+        self._last_command = monotonic()
 
     async def _async_timed_stop(self, _now: datetime) -> None:
         """Stop an iveo motor at its target."""
@@ -497,7 +506,12 @@ class SelveCover(SelveBaseCover):
     def _async_check_arrival(self, _now: datetime) -> None:
         """Notice that a motor did not move, because it was already there."""
         self._cancel_arrival_check = None
-        if not self._reported_direction and not self._estimator.direction:
+        # A learning run has its own timeout, and its start can be reported late
+        if (
+            not self._reported_direction
+            and not self._estimator.direction
+            and not self._learning_direction
+        ):
             self._finish_estimate()
 
     @callback
@@ -579,11 +593,15 @@ class SelveCover(SelveBaseCover):
                 self._finish_estimate(ARRIVAL_TOLERANCE)
             # Otherwise, it only pauses before it turns to follow a new command
             return
-        is_own = is_recent and self._sent_direction in (direction, None)
+        # A busy server can report the start of a learning run late
+        is_own = (is_recent and self._sent_direction in (direction, None)) or (
+            self._learning_direction == direction == self._sent_direction
+        )
         # One command causes one movement, so the next one comes from elsewhere
         self._sent_direction = 0
         if not is_own:
             self._forget_destination()
+            self.async_cancel_learning()
             if self._estimator.direction != direction:
                 self._start_estimate(direction)
         if not self.coordinator.travel_times(self.device_key).configured:

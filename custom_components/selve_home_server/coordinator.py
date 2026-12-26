@@ -335,7 +335,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     return
                 continue
             self._details[key] = details
-            if self._attempts and details.name:
+            self._attempts.pop(key, None)
+            self._next_attempts.pop(key, None)
+            # After the first update, the device may already exist without its name
+            if self.data is not None and details.name:
                 self._async_rename_device(key, details.name)
 
     def _delay_details(self, key: str) -> None:

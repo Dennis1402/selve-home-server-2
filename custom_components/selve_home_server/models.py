@@ -100,6 +100,12 @@ MAX_TEXT = 100
 # Last second of the year 9999, the end of what datetime can represent
 MAX_TIMESTAMP = 253402300799
 
+# To tell plain group names from encoded ones. Encoded names hardly ever look like
+# an ordinary word, so more symbols are plausible in what the others decode to.
+PLAIN_WORD = re.compile(r"[A-Z]?[a-z]+[0-9]*")
+SEPARATORS = frozenset("-./_")
+NAME_SYMBOLS = frozenset("&'()+,:#!")
+
 
 class SensorFlags(IntFlag):
     """Bits of the ``flags`` field of sensors, which differ from actuators."""
@@ -256,10 +262,23 @@ def decode_group_name(value: Any) -> str | None:
     # ValueError covers wrong base64, wrong UTF-8, and names with umlauts
     with contextlib.suppress(ValueError):
         decoded = base64.b64decode(text, validate=True).decode("utf-8").strip("\0\r\n")
-        # Some plain names are also valid base64: "Alle" would become "\x02Y^"
-        if not any(unicodedata.category(char) == "Cc" for char in decoded):
+        if _is_encoded_name(text, decoded):
             text = decoded
     return clean_text(text) or None
+
+
+def _is_encoded_name(text: str, decoded: str) -> bool:
+    """Return False if a plain name is valid base64 only by chance."""
+    # "Alle" would become "\x02Y^", and "Side" would become "J'^"
+    if any(unicodedata.category(char) == "Cc" for char in decoded):
+        return False
+    if text.endswith("="):
+        # No plain name ends like this
+        return True
+    symbols = {c for c in decoded if c.isascii() and not c.isalnum() and c != " "}
+    if PLAIN_WORD.fullmatch(text):
+        return symbols <= SEPARATORS
+    return symbols <= SEPARATORS | NAME_SYMBOLS
 
 
 def device_key(raw: Mapping[str, Any]) -> str | None:
