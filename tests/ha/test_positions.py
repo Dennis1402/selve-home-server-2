@@ -358,7 +358,7 @@ def hold_stop(
     started, release = asyncio.Event(), asyncio.Event()
     waiting = list(answers)
 
-    async def send(sid: str, command: str, value: int | None = None) -> None:
+    async def send(sid: str, command: str, *args: Any) -> None:
         if command == "stop" and waiting:
             answer = waiting.pop(0)
             if not waiting:
@@ -366,7 +366,7 @@ def hold_stop(
                 await release.wait()
             if answer is not None:
                 raise answer
-        await original(sid, command, value)
+        await original(sid, command, *args)
 
     monkeypatch.setattr(client, "async_send_command", send)
     return started, release
@@ -407,16 +407,16 @@ async def test_new_command_while_the_planned_stop_is_sent(  # noqa: PLR0917
     assert state_of(hass, cover).state == state
     await asyncio.sleep(1.7)
     assert position_of(hass, cover) == position
-    # Only the first stop is an old one, and it is not repeated after an error
-    old_stop = ["stop"] if answer is None else []
+    # The old stop is dropped, and it is not repeated after an error
     new_stop = ["stop"] if data else []
-    assert names(gateway) == ["moveDown", sent, *old_stop, *new_stop]
+    assert names(gateway) == ["moveDown", sent, *new_stop]
     assert "was not stopped in time" not in caplog.text
 
 
 @pytest.mark.parametrize("answer", [None, SelveConnectionError("no answer")])
-async def test_new_command_while_the_planned_stop_is_repeated(
+async def test_new_command_while_the_planned_stop_is_repeated(  # noqa: PLR0917
     hass: HomeAssistant,
+    gateway: Gateway,
     setup: Setup,
     entity_id: Find,
     monkeypatch: pytest.MonkeyPatch,
@@ -435,6 +435,7 @@ async def test_new_command_while_the_planned_stop_is_repeated(
     assert state_of(hass, cover).state == "opening"
     await asyncio.sleep(2.2)
     assert (position_of(hass, cover), state_of(hass, cover).state) == (100, "open")
+    assert names(gateway) == ["moveDown", "moveUp"]
 
 
 @pytest.mark.parametrize("value", [0.1, 2.9])
