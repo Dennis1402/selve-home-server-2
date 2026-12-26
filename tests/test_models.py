@@ -150,8 +150,17 @@ def test_travel_estimate() -> None:
         ("S8O8Y2hl", "Küche"),
         ("Küche", "Küche"),
         ("Alle Rollladen", "Alle Rollladen"),
-        # A plain name that is also valid base64
+        # Plain names that are also valid base64, with and without control characters
         ("Alle", "Alle"),
+        ("Side", "Side"),
+        ("Kids", "Kids"),
+        ("Rita", "Rita"),
+        ("Mil2", "Mil2"),
+        # Encoded names that need no padding, also with symbols
+        ("R2FydGVu", "Garten"),
+        ("QmFk", "Bad"),
+        ("T0cx", "OG1"),
+        ("S8O8Y2hlICYgQmFk", "Küche & Bad"),
         # Encoded names with a line break at the end, and with an unusual space
         ("QWxsZQo=", "Alle"),
         ("QWxsZcKgQXVmYW4=", "Alle Aufan"),
