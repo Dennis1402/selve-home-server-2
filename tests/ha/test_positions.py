@@ -341,3 +341,233 @@ async def test_failed_command_after_the_target(
     await asyncio.sleep(0.2)
     assert names(gateway) == ["moveDown", "stop"]
     assert position_of(hass, cover) is None
+
+
+COVER = "custom_components.selve_home_server.cover"
+CALCULATED = {"ignore_position": True}
+TIMES = {"opening": 1.0, "closing": 1.0}
+
+
+async def arrive(hass: HomeAssistant, gateway: Gateway, entry: Any) -> None:
+    """Let the server report the movement, and then the arrival."""
+    await refresh(hass, entry)
+    gateway.arrive()
+    await refresh(hass, entry)
+
+
+@pytest.mark.parametrize("times", [{}, TIMES])
+@pytest.mark.parametrize("key", ["cm_0000006d", COMMEO_GROUP])
+async def test_commeo_starts_at_unknown_position(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    times: dict[str, float],
+) -> None:
+    """The motor stops at its target, no matter where it started."""
+    members = "cm_0000006d", "cm_0000006e"
+    entry = await setup(dict.fromkeys(members, times), options=CALCULATED)
+    cover = entity_id("cover", key)
+    assert position_of(hass, cover) is None
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await refresh(hass, entry)
+    assert position_of(hass, cover) is None
+    assert state_of(hass, cover).state in ("opening", "closing")
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert position_of(hass, cover) == 40
+
+
+@pytest.mark.parametrize("key", ["cm_0000006d", COMMEO_GROUP])
+async def test_commeo_without_times(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+) -> None:
+    """Without travel times, the position is known whenever the motor has arrived."""
+    entry = await setup(options=CALCULATED)
+    cover = entity_id("cover", key)
+    for service, data, position in (
+        ("set_cover_position", {"position": 50}, 50),
+        ("close_cover", {}, 0),
+        ("open_cover", {}, 100),
+        ("set_cover_position", {"position": 20}, 20),
+    ):
+        await call(hass, f"cover.{service}", cover, **data)
+        assert position_of(hass, cover) is None
+        await arrive(hass, gateway, entry)
+        assert position_of(hass, cover) == position
+        assert state_of(hass, cover).state == ("open" if position else "closed")
+
+
+async def test_commeo_shows_the_movement_at_once(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The state does not become unknown until the server reports the movement."""
+    await setup(options=CALCULATED)
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.close_cover", cover)
+    assert state_of(hass, cover).state == "closing"
+
+
+@pytest.mark.parametrize("is_reported", [False, True])
+@pytest.mark.parametrize("key", ["cm_0000006d", COMMEO_GROUP])
+async def test_commeo_stopped_on_its_way(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    is_reported: bool,
+) -> None:
+    """Without travel times, nobody knows where a stopped motor is."""
+    entry = await setup(options=CALCULATED)
+    cover = entity_id("cover", key)
+    await call(hass, "cover.open_cover", cover)
+    await arrive(hass, gateway, entry)
+    await call(hass, "cover.close_cover", cover)
+    if is_reported:
+        await refresh(hass, entry)
+    await call(hass, "cover.stop_cover", cover)
+    await refresh(hass, entry)
+    assert position_of(hass, cover) is None
+    assert state_of(hass, cover).state == "unknown"
+
+
+async def test_commeo_moved_elsewhere(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """After a movement with the remote control, the old position is worthless."""
+    gateway.devices["01"]["states"]["position"] = "50"
+    entry = await setup(options=CALCULATED)
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.open_cover", cover)
+    await arrive(hass, gateway, entry)
+    assert position_of(hass, cover) == 100
+    gateway._apply("01", "moveTo", 60)
+    await arrive(hass, gateway, entry)
+    assert position_of(hass, cover) is None
+
+
+async def test_commeo_is_already_there(
+    hass: HomeAssistant,
+    setup: Setup,
+    entity_id: Find,
+    gateway: Gateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A motor that does not move at all has already reached its end."""
+    monkeypatch.setattr(f"{COVER}.REPORT_GRACE", 0.3)
+    monkeypatch.setattr(gateway, "_apply", lambda *_: None)
+    await setup(options=CALCULATED)
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.close_cover", cover)
+    assert state_of(hass, cover).state == "closing"
+    await asyncio.sleep(0.5)
+    assert state_of(hass, cover).state == "closed"
+    assert position_of(hass, cover) == 0
+
+
+@pytest.mark.parametrize("times", [{}, TIMES])
+async def test_commeo_pauses_before_it_turns(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    times: dict[str, float],
+) -> None:
+    """A motor that changes its direction stops for a moment, but has not arrived."""
+    entry = await setup({"cm_0000006d": times}, options=CALCULATED)
+    cover = entity_id("cover", "cm_0000006d")
+    states = gateway.devices["01"]["states"]
+    states["position"] = "50"
+    await call(hass, "cover.open_cover", cover)
+    await refresh(hass, entry)
+    await call(hass, "cover.close_cover", cover)
+    states["run_state"] = "0"
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "closing"
+    states["run_state"] = "2"
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "closing"
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "closed"
+
+
+async def test_learning_run_of_commeo(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """After a full run, both travel times of a commeo motor can be measured."""
+    gateway.devices["01"]["states"]["position"] = "50"
+    entry = await setup(options=CALCULATED)
+    key = "cm_0000006d"
+    cover = entity_id("cover", key)
+    start, finish = (
+        entity_id("button", f"{key}_learn_{name}") for name in ("start", "finish")
+    )
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "button.press", start)
+    await call(hass, "cover.open_cover", cover)
+    await arrive(hass, gateway, entry)
+    with patch(f"{COVER}.MIN_TRAVEL_TIME", 0.1):
+        for state in ("closing", "opening"):
+            await call(hass, "button.press", start)
+            assert state_of(hass, cover).state == state
+            await asyncio.sleep(0.3)
+            await arrive(hass, gateway, entry)
+            await call(hass, "button.press", finish)
+            await refresh(hass, entry)
+            number = entity_id("number", f"{key}_{state}_time")
+            assert float(state_of(hass, number).state) == pytest.approx(0.35, abs=0.15)
+    assert names(gateway) == ["moveUp", "moveDown", "moveUp"]
+    assert position_of(hass, cover) == 100
+
+
+async def test_missed_learning_run_of_commeo(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If nobody confirms the arrival, another run is possible right away."""
+    gateway.devices["01"]["states"]["position"] = "50"
+    entry = await setup(options=CALCULATED)
+    motor = entry.runtime_data.motors["cm_0000006d"]
+    await call(hass, "cover.open_cover", entity_id("cover", "cm_0000006d"))
+    await arrive(hass, gateway, entry)
+    start = entity_id("button", "cm_0000006d_learn_start")
+    await call(hass, "button.press", start)
+    await arrive(hass, gateway, entry)
+    motor.async_cancel_learning()
+    await call(hass, "button.press", start)
+    assert names(gateway) == ["moveUp", "moveDown", "moveUp"]
+
+
+async def test_reported_position_replaces_the_calculated_one(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """An old calculated position does not come back when the reported one is gone."""
+    states = gateway.devices["01"]["states"]
+    del states["position"]
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    with patch.object(gateway, "_apply"):
+        await call(hass, "cover.open_cover", cover)
+    for run_state in ("1", "0"):
+        states["run_state"] = run_state
+        await refresh(hass, entry)
+    assert position_of(hass, cover) == 100
+    states["position"] = "30"
+    await refresh(hass, entry)
+    assert position_of(hass, cover) == 70
+    states["run_state"] = "2"
+    del states["position"]
+    await refresh(hass, entry)
+    states["run_state"] = "0"
+    await refresh(hass, entry)
+    assert position_of(hass, cover) is None
+
+
+async def test_saved_position_of_commeo_without_times(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Without both travel times, a saved position can be outdated after a restart."""
+    await setup({"cm_0000006d": {"closing": 1.0, "position": 0}}, options=CALCULATED)
+    assert position_of(hass, entity_id("cover", "cm_0000006d")) is None

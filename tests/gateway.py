@@ -257,6 +257,9 @@ class Gateway:
             elif command in ("moveUp", "moveDown", "moveTo"):
                 target = {"moveUp": 0, "moveDown": 100}.get(command, value)
                 assert target is not None
+                if target == int(states["position"]):
+                    # The motor is already there
+                    continue
                 states["run_state"] = "1" if target < int(states["position"]) else "2"
                 states["target"] = str(target)
 

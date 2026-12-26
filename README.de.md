@@ -63,7 +63,7 @@ iveo Antriebe melden keine Position. Die Integration kann sie aus der Laufzeit b
 
 Damit misst du die Laufzeiten selbst. Du musst den Rollladen dabei sehen können.
 
-1. Fahre den Rollladen ganz zu.
+1. Fahre den Rollladen in Home Assistant ganz zu.
 2. Drücke auf der Geräteseite unter **Konfiguration** auf **Lernfahrt starten**. Der Rollladen fährt auf.
 3. Drücke **Endlage erreicht**, sobald er oben ist. **Laufzeit auf** ist gespeichert.
 4. Wiederhole die Schritte 2 und 3. Jetzt fährt er zu, und **Laufzeit zu** wird gespeichert.

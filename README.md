@@ -63,7 +63,7 @@ iveo motors do not report a position. The integration can calculate it from the 
 
 You have to be able to see the cover.
 
-1. Close the cover completely.
+1. Close the cover completely in Home Assistant.
 2. Press **Start learning run** on the device page under **Configuration**. The cover opens.
 3. Press **End reached** as soon as it is at the top. **Opening time** is saved.
 4. Repeat steps 2 and 3. Now the cover closes, and **Closing time** is saved.
