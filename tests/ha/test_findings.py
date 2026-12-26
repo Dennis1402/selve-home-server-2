@@ -6,6 +6,7 @@ import asyncio
 from datetime import timedelta
 import logging
 import socket
+from time import monotonic
 from typing import Any
 from unittest.mock import patch
 
@@ -25,7 +26,7 @@ from homeassistant.config_entries import SOURCE_DHCP, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.util import dt as dt_util
-from tests.gateway import MAC, NAMES, PASSWORD, Gateway
+from tests.gateway import MAC, NAMES, PASSWORD, Gateway, motor
 
 from .common import Find, Setup, call
 
@@ -250,6 +251,74 @@ async def test_diagnostics_hide_radio_addresses(
     assert recognized[f"group_cm_{raw['10']}"]["is_group"]
     assert recognized[f"iv_{raw['04']}"]["kind"] == "switch"
     assert result["options"]["iveo_switches"][0] == f"iv_{raw['04']}"
+
+
+@pytest.mark.usefixtures("no_gap")
+async def test_diagnostics_show_the_connection(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """The file shows how the updates went, and nothing that identifies the user."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["coordinator"] == {
+        "is_busy": False,
+        "update_interval": 15.0,
+        "consecutive_failures": 0,
+        "failed_details": 0,
+    }
+
+    # The simulated server has no configuration for this one
+    gateway.devices["09"] = motor("09", "00000099", "5", "0")
+    await coordinator.async_refresh()
+    gateway.mode = "http_500"
+    for _ in range(2):
+        await coordinator.async_refresh()
+    coordinator._busy_until = monotonic() + 60
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["coordinator"] == {
+        "is_busy": True,
+        "update_interval": 30.0,
+        "consecutive_failures": 2,
+        "failed_details": 1,
+    }
+    for secret in ("00000099", gateway.host, PASSWORD):
+        assert secret not in str(result)
+
+    coordinator.update_interval = None
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["coordinator"]["update_interval"] is None
+
+
+async def test_failed_save_is_not_forgotten(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup: Setup
+) -> None:
+    """Values that could not be written are still waiting afterwards."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    coordinator.async_store_travel("iv_01", opening=20.0)
+    with (
+        patch.object(coordinator._store, "async_save", side_effect=OSError),
+        pytest.raises(OSError),
+    ):
+        await coordinator.async_save_now()
+    assert coordinator._travel_changed
+    await coordinator.async_save_now()
+    assert not coordinator._travel_changed
+    saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
+    assert saved["iv_01"]["opening"] == 20.0
+
+
+async def test_discard_estimate(hass: HomeAssistant, setup: Setup) -> None:
+    """Only the position is dropped, and an unknown device is no problem."""
+    coordinator = (await setup()).runtime_data
+    coordinator.async_discard_estimate("cm_gone")
+    assert "cm_gone" not in coordinator._travel
+    assert not coordinator._travel_changed
+    coordinator.async_store_travel("cm_x", position=40.0, saved_position_1=70)
+    coordinator.async_discard_estimate("cm_x")
+    assert not coordinator.has_estimate("cm_x")
+    assert coordinator.saved_position("cm_x", 1) == 70
 
 
 async def test_flood_of_notices(

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
+from unittest.mock import patch
 
 from aiohttp import web
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.selve_home_server.const import DOMAIN
 from homeassistant.core import HomeAssistant
@@ -339,6 +342,59 @@ async def test_names_after_an_interruption(
     assert {"Schlafzimmer links", "Schlafzimmer rechts", "Markise"} <= names
     assert coordinator._attempts == {}
     assert coordinator._next_attempts == {}
+
+
+GROUP = "group_cm_00000002"
+
+
+def group_name(hass: HomeAssistant, entry: MockConfigEntry) -> str | None:
+    """Return the name of the group in the device registry."""
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{MAC}_{GROUP}"), entry.entry_id
+    )
+    assert device is not None
+    return device.name
+
+
+async def test_renamed_group(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A new group name is taken over once, and without another request."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    questions = gateway.count("GetConfig")
+    rename = coordinator._async_rename_device
+    with patch.object(coordinator, "_async_rename_device", wraps=rename) as renamed:
+        await refresh(hass, entry)
+        renamed.assert_not_called()
+        gateway.devices["10"]["name"] = base64.b64encode("Küche".encode()).decode()
+        for _ in range(2):
+            await refresh(hass, entry)
+        renamed.assert_called_once_with(GROUP, "Küche")
+    assert group_name(hass, entry) == "Küche"
+    assert gateway.count("GetConfig") == questions
+
+
+async def test_group_without_a_name_keeps_the_old_one(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """An empty name does not replace the one that is known."""
+    entry = await setup()
+    gateway.devices["10"]["name"] = ""
+    await refresh(hass, entry)
+    assert group_name(hass, entry) == "Alle Rollläden"
+
+
+async def test_group_that_was_renamed_while_it_was_missing(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """The name is compared with the last known one, not with the last answer."""
+    entry = await setup()
+    group = gateway.devices.pop("10")
+    await refresh(hass, entry)
+    gateway.devices["10"] = {**group, "name": "Küche"}
+    await refresh(hass, entry)
+    assert group_name(hass, entry) == "Küche"
 
 
 async def test_pause_between_questions_for_a_name(
