@@ -1,0 +1,611 @@
+"""Test the order of requests: a stop first, then commands, then updates."""
+
+from __future__ import annotations
+
+import asyncio
+from time import monotonic
+from typing import Any
+
+import pytest
+
+from custom_components.selve_home_server.api import (
+    Priority,
+    PriorityLock,
+    SelveResponseError,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from tests.gateway import Gateway
+
+from .common import Find, Setup, call, position_of, state_of
+
+COORDINATOR = "custom_components.selve_home_server.coordinator"
+LEFT = "cm_0000006d"
+GROUP = "group_cm_00000002"
+IVEO = "iv_01"
+
+
+def travel(position: int, seconds: float = 1.0) -> dict[str, Any]:
+    """Return travel times and a position for the iveo motor."""
+    return {IVEO: {"opening": seconds, "closing": seconds, "position": position}}
+
+
+async def test_order_of_the_lock() -> None:
+    """The most urgent waiter is next, and the oldest one among equals."""
+    lock = PriorityLock()
+    order: list[str] = []
+
+    async def use(name: str, priority: Priority) -> None:
+        async with lock.hold(priority):
+            order.append(name)
+            await asyncio.sleep(0)
+
+    async with lock.hold(Priority.POLL):
+        tasks = [
+            asyncio.create_task(use(name, priority))
+            for name, priority in (
+                ("poll 1", Priority.POLL),
+                ("command 1", Priority.COMMAND),
+                ("poll 2", Priority.POLL),
+                ("command 2", Priority.COMMAND),
+                ("stop 1", Priority.STOP),
+                ("stop 2", Priority.STOP),
+            )
+        ]
+        await asyncio.sleep(0)
+        assert order == []
+    await asyncio.wait_for(asyncio.gather(*tasks), 1)
+    assert order == ["stop 1", "stop 2", "command 1", "command 2", "poll 1", "poll 2"]
+
+
+@pytest.mark.parametrize("moment", ["waiting", "at the release", "handed over"])
+async def test_cancelled_waiter(moment: str) -> None:
+    """A cancelled waiter leaves nothing behind, and the next one gets the lock."""
+    lock = PriorityLock()
+    order: list[str] = []
+
+    async def use(name: str, priority: Priority) -> None:
+        async with lock.hold(priority):
+            order.append(name)
+
+    async with lock.hold(Priority.COMMAND):
+        stop = asyncio.create_task(use("stop", Priority.STOP))
+        move = asyncio.create_task(use("move", Priority.COMMAND))
+        await asyncio.sleep(0)
+        if moment == "waiting":
+            stop.cancel()
+            await asyncio.sleep(0)
+        elif moment == "at the release":
+            stop.cancel()
+    if moment == "handed over":
+        stop.cancel()
+    await asyncio.wait_for(asyncio.gather(stop, move, return_exceptions=True), 1)
+    assert stop.cancelled()
+    assert order == ["move"]
+    assert lock._waiters == []
+    async with asyncio.timeout(1), lock.hold(Priority.POLL):
+        pass
+
+
+@pytest.mark.parametrize("cancelled", [1, 2, 3])
+async def test_cancelled_right_after_the_handover(cancelled: int) -> None:
+    """The lock is passed on exactly once, and there is never a second holder."""
+    lock = PriorityLock()
+    order: list[str] = []
+    holders = most_holders = 0
+
+    async def use(name: str, priority: Priority) -> None:
+        nonlocal holders, most_holders
+        async with lock.hold(priority):
+            holders += 1
+            most_holders = max(most_holders, holders)
+            order.append(name)
+            await asyncio.sleep(0.01)
+            holders -= 1
+
+    async with lock.hold(Priority.COMMAND):
+        stops = [
+            asyncio.create_task(use(f"stop {number}", Priority.STOP))
+            for number in range(3)
+        ]
+        moves = [
+            asyncio.create_task(use(f"move {number}", Priority.COMMAND))
+            for number in range(2)
+        ]
+        await asyncio.sleep(0)
+        first = min(lock._waiters, key=lambda waiter: waiter.priority)
+    # The first stop has got the lock, but its task has not resumed yet
+    assert first.handed_over
+    assert first.turn.done()
+    assert first not in lock._waiters
+    for stop in stops[:cancelled]:
+        stop.cancel()
+    late = asyncio.create_task(use("late", Priority.STOP))
+    await asyncio.wait_for(
+        asyncio.gather(*stops, *moves, late, return_exceptions=True), 1
+    )
+    assert [stop.cancelled() for stop in stops] == [n < cancelled for n in range(3)]
+    assert sorted(order) == sorted(
+        [*(f"stop {n}" for n in range(cancelled, 3)), "move 0", "move 1", "late"]
+    )
+    assert most_holders == 1
+    assert lock._waiters == []
+    assert not lock._locked
+
+
+async def test_lock_is_released_after_an_error() -> None:
+    """An error of the holder does not block the others."""
+    lock = PriorityLock()
+    with pytest.raises(ValueError, match="broken"):
+        async with lock.hold(Priority.STOP):
+            raise ValueError("broken")
+    async with asyncio.timeout(1), lock.hold(Priority.POLL):
+        pass
+
+
+async def keep_busy(hass: HomeAssistant, gateway: Gateway, entry: Any) -> asyncio.Task:
+    """Let the server work on a query, so that everything else has to wait."""
+    gateway.delay = 0.1
+    task = hass.async_create_task(entry.runtime_data.client.async_get_states())
+    await asyncio.sleep(0.02)
+    return task
+
+
+async def start(
+    hass: HomeAssistant, service: str, entity: str, **data: Any
+) -> asyncio.Task:
+    """Call a service, and return while its command waits."""
+    task = hass.async_create_task(call(hass, service, entity, **data))
+    await asyncio.sleep(0.01)
+    return task
+
+
+async def test_stop_goes_first(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A stop overtakes waiting movements and updates, one request at a time."""
+    entry = await setup()
+    gateway.requests.clear()
+    busy = await keep_busy(hass, gateway, entry)
+    poll = hass.async_create_task(entry.runtime_data.client.async_get_states())
+    move = await start(hass, "cover.open_cover", entity_id("cover", "cm_0000006e"))
+    await call(hass, "cover.stop_cover", entity_id("cover", LEFT))
+    await asyncio.gather(busy, poll, move)
+    assert gateway.commands == [("01", "stop", None), ("03", "moveUp", None)]
+    assert gateway.requests == ["GetStates", "command", "command", "GetStates"]
+    assert gateway.most_at_once == 1
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "sid"),
+    [
+        (LEFT, LEFT, "01"),
+        (IVEO, IVEO, "04"),
+        (GROUP, LEFT, "01"),
+        (LEFT, GROUP, "10"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("service", "command"), [("stop_cover", "stop"), ("open_cover", "moveUp")]
+)
+async def test_newer_command_replaces_a_waiting_one(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    older: str,
+    newer: str,
+    sid: str,
+    service: str,
+    command: str,
+) -> None:
+    """The older movement is never sent, also if a group and its member overlap."""
+    entry = await setup()
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "cover.close_cover", entity_id("cover", older))
+    await call(hass, f"cover.{service}", entity_id("cover", newer))
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await old
+    await busy
+    assert gateway.commands == [(sid, command, None)]
+
+
+async def test_replaced_command_changes_nothing(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The cover does not pretend to follow a command that was not sent."""
+    entry = await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "cover.set_cover_position", cover, position=40)
+    await call(hass, "cover.stop_cover", cover)
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await old
+    await busy
+    assert (position_of(hass, cover), state_of(hass, cover).state) == (100, "open")
+    await asyncio.sleep(0.8)
+    assert gateway.commands == [("04", "stop", None)]
+
+
+async def test_replaced_command_requests_no_refresh(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the newer command fetches the state, because the older was not sent."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    # Without the debouncer, which would merge the refreshes of both commands
+    monkeypatch.setattr(
+        coordinator, "async_request_refresh", coordinator.client.async_get_states
+    )
+    cover = entity_id("cover", LEFT)
+    fast_until = coordinator._fast_until
+    busy = await keep_busy(hass, gateway, entry)
+    before = gateway.count("GetStates")
+    old = await start(hass, "cover.close_cover", cover)
+    new = await start(hass, "cover.open_cover", cover)
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await old
+    assert coordinator._fast_until == fast_until
+    await asyncio.gather(busy, new)
+    assert gateway.commands == [("01", "moveUp", None)]
+    assert gateway.count("GetStates") == before + 1
+
+
+async def test_stop_replaces_a_repeated_command(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rejected movement is not repeated after a stop."""
+    monkeypatch.setattr(f"{COORDINATOR}.REPEAT_DELAY", 0.2)
+    await setup()
+    cover = entity_id("cover", LEFT)
+    gateway.reject_next = 1
+    old = hass.async_create_task(call(hass, "cover.close_cover", cover))
+    await asyncio.sleep(0.1)
+    await call(hass, "cover.stop_cover", cover)
+    with pytest.raises(HomeAssistantError):
+        await old
+    assert gateway.commands == [("01", "stop", None)]
+
+
+async def test_other_commands_are_not_replaced(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A movement and the automatic mode do not exclude each other."""
+    entry = await setup()
+    automatic = entity_id("switch", f"{LEFT}_automatic")
+    busy = await keep_busy(hass, gateway, entry)
+    move = await start(hass, "cover.close_cover", entity_id("cover", LEFT))
+    await call(hass, "switch.turn_off", automatic)
+    await asyncio.gather(busy, move)
+    assert gateway.commands == [("01", "moveDown", None), ("01", "manu", None)]
+
+
+async def test_waiting_steps_add_up(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A second step does not replace the first one, but a stop replaces both."""
+    entry = await setup()
+    blind = entity_id("cover", "cm_00000070")
+    busy = await keep_busy(hass, gateway, entry)
+    steps = [await start(hass, "cover.open_cover_tilt", blind) for _ in range(2)]
+    await asyncio.gather(busy, *steps)
+    assert gateway.commands == [("07", "stepUp", None)] * 2
+    gateway.commands.clear()
+    busy = await keep_busy(hass, gateway, entry)
+    steps = [await start(hass, "cover.open_cover_tilt", blind) for _ in range(2)]
+    await call(hass, "cover.stop_cover", blind)
+    results = await asyncio.gather(*steps, return_exceptions=True)
+    await busy
+    assert [type(result) for result in results] == [HomeAssistantError] * 2
+    assert gateway.commands == [("07", "stop", None)]
+
+
+async def test_cancelled_command_is_not_sent(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A command that is cancelled while it waits does not block the next one."""
+    entry = await setup()
+    cover = entity_id("cover", LEFT)
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "cover.close_cover", cover)
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+    await asyncio.wait_for(call(hass, "cover.open_cover", cover), 2)
+    await busy
+    assert gateway.commands == [("01", "moveUp", None)]
+
+
+async def test_planned_stop_survives_two_lost_commands(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If one command is replaced and the newer one fails, the old target counts."""
+    entry = await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    busy = await keep_busy(hass, gateway, entry)
+    gateway.mode = "http_500"
+    old = await start(hass, "cover.open_cover", cover)
+    with pytest.raises(HomeAssistantError, match="HTTP 500"):
+        await call(hass, "cover.stop_cover", cover)
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await old
+    with pytest.raises(SelveResponseError):
+        await busy
+    gateway.mode, gateway.delay = None, 0
+    await asyncio.sleep(0.8)
+    assert gateway.commands == [("04", "moveDown", None), ("04", "stop", None)]
+    assert position_of(hass, cover) == 40
+
+
+async def test_update_waits_for_a_planned_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The server is not busy with a query at the moment of the stop."""
+    entry = await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    gateway.requests.clear()
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.wait_for(entry.runtime_data.async_refresh(), 2)
+    assert gateway.requests == ["command", "command", "GetStates"]
+    assert [command for _, command, _ in gateway.commands] == ["moveDown", "stop"]
+    assert position_of(hass, cover) == 40
+
+
+async def test_update_does_not_wait_for_a_distant_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """There is enough time for a query before the stop."""
+    entry = await setup(travel(100, 20))
+    cover = entity_id("cover", IVEO)
+    gateway.requests.clear()
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.wait_for(entry.runtime_data.async_refresh(), 1)
+    assert gateway.requests == ["command", "GetStates"]
+    await call(hass, "cover.stop_cover", cover)
+
+
+async def test_update_goes_on_when_the_stop_is_cancelled(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Another command ends the waiting right away."""
+    entry = await setup(travel(100, 3))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    before = gateway.count("GetStates")
+    update = hass.async_create_task(entry.runtime_data.async_refresh())
+    await asyncio.sleep(0.1)
+    assert gateway.count("GetStates") == before
+    await call(hass, "cover.stop_cover", cover)
+    await asyncio.wait_for(update, 0.5)
+    assert gateway.count("GetStates") == before + 1
+
+
+@pytest.mark.parametrize(
+    ("constant", "due"), [("STOP_MARGIN", 0.0), ("MAX_UPDATE_DELAY", 1.5)]
+)
+async def test_update_does_not_wait_forever(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, constant: str, due: float
+) -> None:
+    """A stop that never comes, or that comes late, holds up no update."""
+    coordinator = (await setup()).runtime_data
+    monkeypatch.setattr(f"{COORDINATOR}.{constant}", 0.1)
+    coordinator.async_plan_stop("x", due)
+    started = monotonic()
+    await asyncio.wait_for(coordinator.async_refresh(), 1)
+    assert monotonic() - started > 0.05
+    assert coordinator.last_update_success
+
+
+async def test_cancelled_update_while_it_waits(setup: Setup) -> None:
+    """A cancelled update ends at once, and the next one works."""
+    coordinator = (await setup()).runtime_data
+    plan_id = coordinator.async_plan_stop("x", 1.5)
+    waiting = asyncio.create_task(coordinator._async_let_stops_pass())
+    await asyncio.sleep(0.01)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    coordinator.async_forget_stop("x", plan_id)
+    await asyncio.wait_for(coordinator.async_refresh(), 1)
+    assert coordinator.last_update_success
+
+
+async def test_old_stop_does_not_remove_a_newer_plan(setup: Setup) -> None:
+    """Only the stop that was planned last can end the waiting."""
+    coordinator = (await setup()).runtime_data
+    old = coordinator.async_plan_stop("x", 1.5)
+    new = coordinator.async_plan_stop("x", 1.5)
+    assert old != new
+    waiting = asyncio.create_task(coordinator._async_let_stops_pass())
+    await asyncio.sleep(0.01)
+    coordinator.async_forget_stop("x", old)
+    await asyncio.sleep(0.01)
+    assert not waiting.done()
+    coordinator.async_forget_stop("x", new)
+    await asyncio.wait_for(waiting, 0.5)
+
+
+async def test_stop_that_ends_during_the_check(setup: Setup) -> None:
+    """The update notices a stop that ends just before it starts to wait."""
+    coordinator = (await setup()).runtime_data
+
+    class EndsDuringCheck(dict[str, tuple[int, float]]):
+        """Planned stops of which one ends right after they were read."""
+
+        def values(self) -> Any:
+            stops = list(super().values())
+            coordinator.async_forget_stop("x", plan_id)
+            return stops
+
+    coordinator._planned_stops = EndsDuringCheck()
+    plan_id = coordinator.async_plan_stop("x", 1.5)
+    await asyncio.wait_for(coordinator._async_let_stops_pass(), 0.5)
+
+
+@pytest.mark.parametrize(
+    ("rejected", "sent"),
+    [(0, ["moveDown", "movetoP2"]), (1, ["moveDown", "stop"])],
+)
+async def test_planned_stop_during_a_newer_command(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    rejected: int,
+    sent: list[str],
+) -> None:
+    """The stop is dropped if the server is told to move the motor elsewhere.
+
+    If the server refuses that, the motor is still on its old way.
+    """
+    await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.sleep(0.4)
+    gateway.delay, gateway.reject_next = 0.4, rejected
+    button = entity_id("button", f"{IVEO}_go_position_2")
+    move = hass.async_create_task(call(hass, "button.press", button))
+    results = await asyncio.gather(move, return_exceptions=True)
+    gateway.delay = 0
+    await asyncio.sleep(0.6)
+    assert [type(result) for result in results] == [
+        HomeAssistantError if rejected else type(None)
+    ]
+    assert [command for _, command, _ in gateway.commands] == sent
+    assert (position_of(hass, cover) is None) is not bool(rejected)
+
+
+async def test_cancelled_command_restores_the_planned_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The motor is still on its old way, and stops there after the remaining time."""
+    entry = await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "cover.open_cover", cover)
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+    await busy
+    gateway.delay = 0
+    assert gateway.commands == [("04", "moveDown", None)]
+    await asyncio.sleep(0.8)
+    assert gateway.commands == [("04", "moveDown", None), ("04", "stop", None)]
+    assert position_of(hass, cover) == 40
+
+
+async def test_cancelled_command_after_a_newer_one(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The planned stop does not come back if another movement has replaced it."""
+    entry = await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "cover.close_cover", cover)
+    new = await start(hass, "cover.open_cover", cover)
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+    await asyncio.gather(busy, new)
+    await asyncio.sleep(1.2)
+    assert gateway.commands == [("04", "moveDown", None), ("04", "moveUp", None)]
+    assert position_of(hass, cover) == 100
+
+
+async def test_command_that_is_cancelled_on_its_way(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The server may have got it, so the old stop must not hit its movement."""
+    await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    gateway.delay = 0.2
+    move = await start(hass, "cover.open_cover", cover)
+    await asyncio.sleep(0.1)
+    assert gateway.count("command") == 2
+    move.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await move
+    gateway.delay = 0
+    await asyncio.sleep(0.9)
+    assert gateway.count("command") == 2
+    assert position_of(hass, cover) is None
+
+
+async def test_cancelled_command_while_the_planned_stop_is_sent(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The stop on its way ends the movement, so there is no second one."""
+    await setup(travel(100))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.sleep(0.4)
+    gateway.delay = 0.4
+    await asyncio.sleep(0.35)
+    move = await start(hass, "cover.open_cover", cover)
+    move.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await move
+    await asyncio.sleep(0.6)
+    assert gateway.commands == [("04", "moveDown", None), ("04", "stop", None)]
+    assert position_of(hass, cover) is not None
+    assert state_of(hass, cover).state not in ("opening", "closing")
+
+
+async def test_unloading_does_not_restore_the_planned_stop(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Without its entity, nobody stops the motor, so the position is unknown."""
+    entry = await setup(travel(100))
+    coordinator = entry.runtime_data
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    gateway.delay = 0.4
+    busy = hass.async_create_task(coordinator.client.async_get_states())
+    await asyncio.sleep(0.02)
+    old = await start(hass, "cover.open_cover", cover)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+    await busy
+    await asyncio.sleep(0.6)
+    assert gateway.commands == [("04", "moveDown", None)]
+    assert coordinator._planned_stops == {}
+    assert coordinator.estimator(IVEO).position(monotonic()) is None
+
+
+@pytest.mark.parametrize(
+    ("begin", "target", "delay", "position"),
+    [(100, 50, 0.2, 30), (0, 50, 0.2, 70), (100, 10, 0.3, 0), (0, 90, 0.3, 100)],
+)
+async def test_late_stop(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    begin: int,
+    target: int,
+    delay: float,
+    position: int,
+) -> None:
+    """If the stop takes long, the position is where the motor really is."""
+    await setup(travel(begin))
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=target)
+    gateway.delay = delay
+    await asyncio.sleep(1.5)
+    assert gateway.commands[-1] == ("04", "stop", None)
+    tolerance = 0 if position in (0, 100) else 10
+    assert position_of(hass, cover) == pytest.approx(position, abs=tolerance)
