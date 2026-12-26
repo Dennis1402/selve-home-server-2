@@ -11,9 +11,10 @@ from homeassistant.components.number import (
 )
 from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import MAX_TRAVEL_TIME
+from .const import DOMAIN, MAX_TRAVEL_TIME, MIN_TRAVEL_TIME
 from .coordinator import SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
 from .models import SelveDevice
@@ -65,6 +66,12 @@ class SelveTravelTime(SelveEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Save the travel time."""
+        if value < 0 or 0 < value < MIN_TRAVEL_TIME:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="travel_time_too_short",
+                translation_placeholders={"minimum": str(MIN_TRAVEL_TIME)},
+            )
         self.coordinator.async_store_travel(self.device_key, **{self._direction: value})
         # The cover gets its position slider as soon as both times are set
         self.coordinator.async_update_listeners()
