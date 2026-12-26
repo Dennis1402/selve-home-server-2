@@ -29,6 +29,14 @@ SLOW_ANSWER: Final = 3.0
 BUSY_SCAN_INTERVAL: Final = timedelta(seconds=10)
 # Seconds before a commeo command that was rejected is sent once more
 REPEAT_DELAY: Final = 2.0
+# An update that would start less than this many seconds before the planned stop of an
+# iveo motor waits until the stop is sent. Otherwise, the stop would have to wait for
+# the answer.
+STOP_WINDOW: Final = 2.0
+# If the stop does not come, the update waits this many seconds longer
+STOP_MARGIN: Final = 0.5
+# Many stops in a row hold up an update no longer than this
+MAX_UPDATE_DELAY: Final = 5.0
 # A server that restarts is back within seconds, but one that moves many motors can
 # miss a few requests in a row, and each takes 20 seconds with the pause. For this
 # long, the last state stays, because Home Assistant skips commands to unavailable
