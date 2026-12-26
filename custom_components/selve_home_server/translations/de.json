@@ -83,6 +83,65 @@
       }
     }
   },
+  "device": {
+    "awning_business": {
+      "name": "{system} Markise Gewerbe {number}"
+    },
+    "awning_inside": {
+      "name": "{system} Markise innen {number}"
+    },
+    "awning_outside": {
+      "name": "{system} Markise außen {number}"
+    },
+    "blind_inside": {
+      "name": "{system} Jalousie innen {number}"
+    },
+    "blind_outside": {
+      "name": "{system} Jalousie außen {number}"
+    },
+    "cooling": {
+      "name": "{system} Schaltaktor Kühlung {number}"
+    },
+    "cover": {
+      "name": "{system} Antrieb {number}"
+    },
+    "folding_shutter": {
+      "name": "{system} Faltladen {number}"
+    },
+    "group": {
+      "name": "{system} Gruppe {number}"
+    },
+    "heating": {
+      "name": "{system} Schaltaktor Heizung {number}"
+    },
+    "iveo_plug": {
+      "name": "{system} Steckdose {number}"
+    },
+    "light_dusk": {
+      "name": "{system} Schaltaktor Licht (Dämmerung) {number}"
+    },
+    "light_night": {
+      "name": "{system} Schaltaktor Licht (Nacht) {number}"
+    },
+    "plug": {
+      "name": "{system} Zwischenstecker {number}"
+    },
+    "roller_shutter": {
+      "name": "{system} Rollladen {number}"
+    },
+    "sensor": {
+      "name": "{system} Sensor {number}"
+    },
+    "switch": {
+      "name": "{system} Schaltaktor {number}"
+    },
+    "switch_sun": {
+      "name": "{system} Schaltaktor (Sonne) {number}"
+    },
+    "window": {
+      "name": "{system} Fenster {number}"
+    }
+  },
   "entity": {
     "binary_sensor": {
       "emergency": {
@@ -188,6 +247,9 @@
     },
     "command_failed": {
       "message": "Der Home Server hat den Befehl {command} nicht angenommen: {error}"
+    },
+    "command_superseded": {
+      "message": "Der Befehl {command} wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
     },
     "invalid_auth": {
       "message": "Der Home Server lehnt das Passwort ab."

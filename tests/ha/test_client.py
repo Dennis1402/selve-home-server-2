@@ -15,6 +15,7 @@ from custom_components.selve_home_server.api import (
     SelveConnectionError,
     SelveError,
     SelveResponseError,
+    SelveSupersededError,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -114,6 +115,67 @@ async def test_dropped_command_is_sent_again(
     with pytest.raises(SelveConnectionError):
         await client.async_send_command("01", "stop")
     assert len(gateway.requests) == 2
+
+
+async def test_replaced_command_is_not_sent(
+    gateway: Gateway, client: SelveClient
+) -> None:
+    """If a newer command has replaced it, it does not reach the server."""
+    with pytest.raises(SelveSupersededError):
+        await client.async_send_command("01", "moveUp", None, lambda: True)
+    assert gateway.requests == []
+    await client.async_send_command("01", "stop")
+    assert gateway.commands == [("01", "stop", None)]
+
+
+async def test_client_tells_when_a_command_is_sent(
+    gateway: Gateway, client: SelveClient
+) -> None:
+    """It does so right before the request, and not for a replaced command."""
+    seen: list[list[str]] = []
+
+    def on_send() -> None:
+        seen.append(list(gateway.requests))
+
+    with pytest.raises(SelveSupersededError):
+        await client.async_send_command("01", "moveUp", None, lambda: True, on_send)
+    assert seen == []
+    await client.async_send_command("01", "moveUp", None, lambda: False, on_send)
+    assert seen == [[]]
+    assert gateway.commands == [("01", "moveUp", None)]
+
+
+async def test_replaced_command_is_not_repeated(
+    gateway: Gateway, client: SelveClient
+) -> None:
+    """A dropped command does not hold up the newer one that waits."""
+    gateway.drop_next = 1
+    answers = iter([False, True])
+    with pytest.raises(SelveConnectionError):
+        await client.async_send_command("01", "moveUp", None, lambda: next(answers))
+    assert gateway.requests == ["command"]
+
+
+async def test_timeout_does_not_block_the_next_request(
+    gateway: Gateway, client: SelveClient
+) -> None:
+    """After a timeout, it is the turn of the next one."""
+    gateway.mode = "hang"
+    with patch(
+        "custom_components.selve_home_server.api.REQUEST_TIMEOUT",
+        aiohttp.ClientTimeout(total=0.2),
+    ):
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                client.async_get_states(),
+                client.async_send_command("01", "stop"),
+                return_exceptions=True,
+            ),
+            2,
+        )
+    assert [type(result) for result in results] == [SelveConnectionError] * 2
+    gateway.mode = None
+    await asyncio.wait_for(client.async_get_states(), 1)
 
 
 async def test_step_is_never_sent_twice(gateway: Gateway, client: SelveClient) -> None:
