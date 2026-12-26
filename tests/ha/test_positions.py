@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from custom_components.selve_home_server.travel import CLOSING
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from tests.gateway import Gateway
@@ -521,6 +522,255 @@ async def test_learning_run_of_commeo(
             assert float(state_of(hass, number).state) == pytest.approx(0.35, abs=0.15)
     assert names(gateway) == ["moveUp", "moveDown", "moveUp"]
     assert position_of(hass, cover) == 100
+
+
+async def test_failed_position_keeps_the_learning_run(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the server refuses a position, a learning run of commeo goes on."""
+    key = "cm_0000006d"
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    before = motor._last_command
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(
+            hass, "cover.set_cover_position", entity_id("cover", key), position=50
+        )
+    assert motor.is_learning
+    assert motor._destination == 0
+    assert (motor._sent_direction, motor._last_command) == (CLOSING, before)
+
+
+async def test_failed_position_keeps_the_destination(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the server refuses a new position, the motor still arrives at the old one."""
+    entry = await setup(options=CALCULATED)
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await refresh(hass, entry)
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.set_cover_position", cover, position=80)
+    gateway.mode = None
+    await arrive(hass, gateway, entry)
+    assert position_of(hass, cover) == 40
+
+
+@pytest.mark.parametrize("service", ["open_cover", "close_cover", "stop_cover"])
+async def test_failed_command_keeps_the_learning_run(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, service: str
+) -> None:
+    """If the server refuses a command, a learning run of commeo goes on."""
+    key = "cm_0000006d"
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, f"cover.{service}", entity_id("cover", key))
+    assert motor.is_learning
+    assert motor._cancel_learning_timeout is not None
+    assert motor._destination == 0
+    assert motor._sent_direction == CLOSING
+
+
+@pytest.mark.parametrize("service", ["open_cover", "close_cover", "stop_cover"])
+async def test_failed_command_keeps_the_destination(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, service: str
+) -> None:
+    """If the server refuses a command, the motor still arrives at its position."""
+    entry = await setup(options=CALCULATED)
+    cover = entity_id("cover", "cm_0000006d")
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await refresh(hass, entry)
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, f"cover.{service}", cover)
+    gateway.mode = None
+    await arrive(hass, gateway, entry)
+    assert position_of(hass, cover) == 40
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [("open_cover", {}), ("set_cover_position", {"position": 100})],
+)
+async def test_failed_reversal_is_no_pause(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    service: str,
+    data: dict[str, int],
+) -> None:
+    """After a failed command, a motor that stops has arrived, and does not turn."""
+    key = "cm_0000006d"
+    times = {"opening": 20.0, "closing": 20.0, "position": 100}
+    entry = await setup({key: times}, options=CALCULATED)
+    cover = entity_id("cover", key)
+    await call(hass, "cover.close_cover", cover)
+    await refresh(hass, entry)
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, f"cover.{service}", cover, **data)
+    gateway.mode = None
+    assert state_of(hass, cover).state == "closing"
+    gateway.devices["01"]["states"]["run_state"] = "0"
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+    assert position_of(hass, cover) == pytest.approx(97, abs=3)
+
+
+async def test_failed_start_of_a_learning_run(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If a learning run cannot start, no movement is expected."""
+    key = "cm_0000006d"
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    gateway.mode = "http_500"
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    assert not motor.is_learning
+    assert (motor._sent_direction, motor._last_command) == (0, 0.0)
+
+
+@pytest.mark.parametrize("times", [{}, TIMES])
+async def test_external_movement_ends_a_learning_run(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    times: dict[str, float],
+) -> None:
+    """If the remote control turns the motor, its time must not be saved."""
+    key = "cm_0000006d"
+    states = gateway.devices["01"]["states"]
+    states["position"] = "50"
+    entry = await setup({key: times}, options=CALCULATED)
+    cover = entity_id("cover", key)
+    await call(hass, "cover.open_cover", cover)
+    await arrive(hass, gateway, entry)
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    await refresh(hass, entry)
+    finish = entity_id("button", f"{key}_learn_finish")
+    assert state_of(hass, cover).state == "closing"
+    assert state_of(hass, finish).state != "unavailable"
+    states["run_state"] = "1"
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "opening"
+    assert state_of(hass, finish).state == "unavailable"
+    assert not entry.runtime_data.motors[key].is_learning
+
+
+async def test_late_report_keeps_the_learning_run(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A learning run goes on although a busy server reports its start late."""
+    key = "cm_0000006d"
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    cover = entity_id("cover", key)
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    monkeypatch.setattr(f"{COVER}.REPORT_GRACE", 0.0)
+    await refresh(hass, entry)
+    assert motor.is_learning
+    assert motor._destination == 0
+    # The old travel times say nothing about the run that measures new ones
+    assert motor._estimator.direction == 0
+    assert position_of(hass, cover) is None
+    assert state_of(hass, cover).state == "closing"
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert motor.is_learning
+    assert position_of(hass, cover) == 0
+
+
+async def test_arrival_check_during_a_learning_run(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a report, a learning run does not claim to have reached the end."""
+    key = "cm_0000006d"
+    monkeypatch.setattr(f"{COVER}.REPORT_GRACE", 0.1)
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    cover = entity_id("cover", key)
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    assert motor._cancel_arrival_check is not None
+    await asyncio.sleep(0.3)
+    # The check is over, but the server has not reported the movement yet
+    assert motor._cancel_arrival_check is None
+    assert motor._reported_direction == 0
+    assert motor.is_learning
+    assert motor._destination == 0
+    assert position_of(hass, cover) is None
+    await refresh(hass, entry)
+    assert motor._reported_direction == CLOSING
+    assert motor.is_learning
+    assert motor._destination == 0
+    assert position_of(hass, cover) is None
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert motor.is_learning
+    assert motor._destination is None
+    assert position_of(hass, cover) == 0
+
+
+async def test_learning_run_times_out_without_movement(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the motor never moves, the run ends without a position or destination."""
+    key = "cm_0000006d"
+    monkeypatch.setattr(f"{COVER}.REPORT_GRACE", 0.1)
+    monkeypatch.setattr(f"{COVER}.MAX_TRAVEL_TIME", 0.4)
+    monkeypatch.setattr(gateway, "_apply", lambda *_: None)
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    cover = entity_id("cover", key)
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    assert motor._destination == 0
+    await asyncio.sleep(0.7)
+    assert not motor.is_learning
+    assert motor._destination is None
+    assert position_of(hass, cover) is None
+    assert state_of(hass, cover).state not in ("opening", "closing")
+
+
+async def test_finished_learning_run_leaves_no_timer(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody checks the arrival anymore once the user has confirmed it."""
+    key = "cm_0000006d"
+    monkeypatch.setattr(f"{COVER}.MIN_TRAVEL_TIME", 0.1)
+    monkeypatch.setattr(gateway, "_apply", lambda *_: None)
+    entry = await setup({key: {**TIMES, "position": 100}}, options=CALCULATED)
+    motor = entry.runtime_data.motors[key]
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    assert motor._cancel_arrival_check is not None
+    await asyncio.sleep(0.3)
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_finish"))
+    assert motor._cancel_arrival_check is None
+    assert motor._destination is None
+    assert position_of(hass, entity_id("cover", key)) == 0
 
 
 async def test_missed_learning_run_of_commeo(

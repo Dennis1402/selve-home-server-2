@@ -311,6 +311,36 @@ async def test_name_that_arrives_much_later(
     assert "commeo Rollladen 01" not in names()
 
 
+async def test_names_after_an_interruption(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """Devices that were not asked because of another one get their names as well."""
+    original = gateway._result
+    is_busy = True
+
+    async def busy(name: str, request: Any) -> Any:
+        if name == "GetConfig" and is_busy:
+            request.transport.close()
+        return await original(name, request)
+
+    gateway._result = busy  # type: ignore[method-assign]
+    entry = await setup()
+    coordinator = entry.runtime_data
+    await refresh(hass, entry)
+    # Only the first device was asked, and it has to wait now
+    assert coordinator._attempts == {"cm_0000006d": 2}
+    assert list(coordinator._next_attempts) == ["cm_0000006d"]
+
+    is_busy = False
+    coordinator._next_attempts["cm_0000006d"] = 0.0
+    await refresh(hass, entry)
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    names = {device.name for device in devices}
+    assert {"Schlafzimmer links", "Schlafzimmer rechts", "Markise"} <= names
+    assert coordinator._attempts == {}
+    assert coordinator._next_attempts == {}
+
+
 async def test_pause_between_questions_for_a_name(
     hass: HomeAssistant, setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
