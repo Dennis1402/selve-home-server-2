@@ -72,6 +72,8 @@ class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
         last = await self.async_get_last_state()
         if last is not None and last.state in (STATE_ON, STATE_OFF):
             self._assumed[self.device_key] = last.state == STATE_ON
+            # A group that was added earlier shows it as well
+            self.coordinator.async_update_listeners()
 
     @property
     def _assumed(self) -> dict[str, bool]:

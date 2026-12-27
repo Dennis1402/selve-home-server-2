@@ -299,7 +299,7 @@ async def test_group_of_shutter_and_awning(
     for sid in ("01", "06"):
         gateway.devices[sid]["states"]["position"] = "100"
     times = {"opening": 1.0, "closing": 1.0}
-    await setup(
+    entry = await setup(
         {shutter: {**times, "position": 0}, awning: {**times, "position": 100}},
         options={"ignore_position": True},
     )
@@ -313,6 +313,8 @@ async def test_group_of_shutter_and_awning(
     await call(hass, "cover.open_cover", covers[0])
     assert states() == ["opening", "opening", "closing"]
     await asyncio.sleep(1.2)
+    gateway.arrive()
+    await refresh(hass, entry)
     assert [position_of(hass, cover) for cover in covers] == [100, 100, 0]
     await call(hass, "cover.set_cover_position", covers[0], position=40)
     await asyncio.sleep(0.8)

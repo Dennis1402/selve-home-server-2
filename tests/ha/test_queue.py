@@ -491,7 +491,14 @@ async def test_second_query_of_an_update_waits_as_well(
     gateway.requests.clear()
     await call(hass, "cover.set_cover_position", cover, position=40)
     entry.runtime_data._info_expires = 0
-    gateway.delay = 0.7
+    original = gateway._result
+
+    async def slow_info(name: str, request: Any) -> Any:
+        if name == "info":
+            await asyncio.sleep(0.7)
+        return await original(name, request)
+
+    gateway._result = slow_info  # type: ignore[method-assign]
     await asyncio.wait_for(entry.runtime_data.async_refresh(), 6)
     assert gateway.requests == ["command", "info", "command", "GetStates"]
     assert position_of(hass, cover) == 40

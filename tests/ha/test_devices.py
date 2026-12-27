@@ -373,12 +373,18 @@ async def test_iveo_plug_after_a_reload(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """The last state of an iveo plug stays, because the server does not know it."""
-    entry = await setup(options={"iveo_switches": ["iv_01"]})
-    plug = entity_id("switch", "iv_01")
-    await call(hass, "switch.turn_on", plug)
+    iveo_plugs(gateway)
+    # The group is added first, when the state of its members is still unknown
+    gateway.devices = {"11": gateway.devices.pop("11"), **gateway.devices}
+    entry = await setup(options={"iveo_switches": ["iv_01", "iv_02"]})
+    entities = [
+        entity_id("switch", key) for key in ("group_iv_00000003", "iv_01", "iv_02")
+    ]
+    await call(hass, "switch.turn_on", entities[1])
+    await call(hass, "switch.turn_off", entities[2])
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert state_of(hass, plug).state == "on"
+    assert [state_of(hass, entity).state for entity in entities] == ["on", "on", "off"]
 
 
 async def change_options(
