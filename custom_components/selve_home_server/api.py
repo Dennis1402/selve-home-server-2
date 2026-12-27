@@ -278,9 +278,16 @@ class SelveClient:
             raise SelveResponseError("the answer does not identify a Home Server")
         return info
 
-    async def async_get_states(self) -> list[Any]:
-        """Return all devices and groups with their state."""
-        payload = await self._async_request("GET", "cmd", {"XC_FNC": "GetStates"})
+    async def async_get_states(
+        self, on_send: Callable[[], None] | None = None
+    ) -> list[Any]:
+        """Return all devices and groups with their state.
+
+        ``on_send`` is called right before the query is sent.
+        """
+        payload = await self._async_request(
+            "GET", "cmd", {"XC_FNC": "GetStates"}, on_send=on_send
+        )
         if isinstance(payload, Mapping) and not payload:
             return []
         if not isinstance(payload, list):

@@ -2,6 +2,15 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.5.1
+
+- Stop for a group is no longer lost if a command for one of its covers follows right away. In 1.5.0, the other covers of the group could go on moving.
+- If you move a group and one of its covers at the same moment, both commands are now sent: the group moves, and then the cover goes to its own position. In 1.5.0, the group did not move at all. If you stop one of its covers while the group command is still waiting, the group still does not move.
+- An action for a group and its covers together, such as closing a whole area, no longer fails with the message that a command was replaced. The same applies if you send the same command twice.
+- The calculated position of iveo covers is now right if you choose a new position while the cover is moving. Before, it could be wrong by several percent until the next full run, because the cover moves on while the command waits. If the cover has already passed the new position by then, it stops at once.
+- An iveo cover now also stops if you choose exactly the position that it is passing at that moment. Before, it moved on to its end.
+- After several commands in a row, the state is no longer fetched less often only because the query had to wait for them.
+
 ## 1.5.0
 
 - Stop now goes first. It no longer waits behind other commands and queries that are still in the queue.

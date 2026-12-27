@@ -351,6 +351,9 @@ class SelveCover(SelveBaseCover):
             )
         elif direction:
             await self._async_run(direction, target)
+        elif self._estimator.direction:
+            # It is passing the target right now, and would go on to its end
+            await self.async_stop_cover()
 
     async def async_open_cover_tilt(self, **kwargs: Any) -> None:
         """Turn the slats one step up."""
@@ -498,6 +501,10 @@ class SelveCover(SelveBaseCover):
                     )
                     with contextlib.suppress(HomeAssistantError):
                         await self._async_deliver(CMD_STOP, plan_id=plan_id)
+            else:
+                # It was sent, so no newer movement has begun. If a newer command
+                # waits, the motor stands still until then.
+                self._estimator.stop_by_command(monotonic(), STOP_TOLERANCE)
         except asyncio.CancelledError:
             # Also if the second attempt is cancelled
             if self._latest_command == this_command:
@@ -512,14 +519,26 @@ class SelveCover(SelveBaseCover):
             self._finish_estimate(by_command=True)
 
     @callback
-    def _start_estimate(self, direction: int, target: int | None = None) -> float:
+    def _start_estimate(self, direction: int, target: float | None = None) -> float:
         """Track the movement if the position is not reported."""
         times = self.coordinator.travel_times(self.device_key)
         if self.device.position is not None or not times.configured:
             return 0.0
-        duration = self._estimator.start(direction, times, monotonic(), target)
+        now = monotonic()
+        if not self.device.has_feedback:
+            # The motor went on while the command waited, maybe past its old target
+            self._estimator.stop_by_command(now, STOP_TOLERANCE)
+            begin = self._estimator.position(now)
+            if (
+                target is not None
+                and begin is not None
+                and (target - begin) * direction < 0
+            ):
+                # It has also passed the new one, so it has to stop at once
+                target = begin
+        duration = self._estimator.start(direction, times, now, target)
         # If Home Assistant ends before the movement does, the motor still gets here
-        end = _end_of(direction)
+        end: float = _end_of(direction)
         if target is not None and self.device.has_feedback:
             end = target
         self.coordinator.async_store_travel(self.device_key, position=end)

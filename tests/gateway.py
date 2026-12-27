@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import textwrap
+from time import monotonic
 from typing import Any
 
 from aiohttp import web
@@ -139,6 +140,7 @@ class Gateway:
         self.delay = 0.0
         self.requests: list[str] = []
         self.commands: list[tuple[str, str, int | None]] = []
+        self.command_times: list[float] = []
         self.running = 0
         self.most_at_once = 0
         app = web.Application()
@@ -231,6 +233,7 @@ class Gateway:
                 return web.json_response({"XC_ERR": {"code": self.reject_code}})
             data = body["data"]
             self.commands.append((body["id"], data["cmd"], data.get("value")))
+            self.command_times.append(monotonic())
             self._apply(body["id"], data["cmd"], data.get("value"))
         return web.json_response({"XC_SUC": result})
 

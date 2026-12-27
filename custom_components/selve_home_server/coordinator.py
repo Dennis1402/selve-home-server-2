@@ -184,7 +184,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # one is always newer
         self._numbers = count(1)
         self._latest_commands: dict[str, int] = {}
-        self._latest_replacing: dict[str, int] = {}
+        # With the command and its value
+        self._latest_replacing: dict[str, tuple[int, str, int | None]] = {}
         self._latest_sent: dict[str, int] = {}
         # The ID and the time of each planned stop
         self._planned_stops: dict[str, tuple[int, float]] = {}
@@ -305,12 +306,18 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     async def _async_get_states(self) -> list[Any]:
         """Return the state of all devices, and note if the server is busy."""
-        started = monotonic()
+        sent: float | None = None
+
+        def on_send() -> None:
+            """Start to count only now, because commands go first."""
+            nonlocal sent
+            sent = monotonic()
+
         try:
-            return await self.client.async_get_states()
+            return await self.client.async_get_states(on_send)
         finally:
             now = monotonic()
-            is_slow = now - started > SLOW_ANSWER
+            is_slow = sent is not None and now - sent > SLOW_ANSWER
             self._busy_until = (
                 now + BUSY_SCAN_INTERVAL.total_seconds() if is_slow else 0.0
             )
@@ -598,12 +605,24 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         keys = [target.key for target in targets]
         self._latest_commands.update(dict.fromkeys(keys, this_command))
         if command in REPLACING:
-            self._latest_replacing.update(dict.fromkeys(keys, this_command))
+            self._latest_replacing.update(
+                dict.fromkeys(keys, (this_command, command, value))
+            )
 
         def is_superseded() -> bool:
-            return command in REPLACEABLE and any(
-                self._latest_replacing.get(key, 0) > this_command for key in keys
-            )
+            if command not in REPLACEABLE:
+                return False
+            newer = [
+                latest[1:]
+                for key in keys
+                if (latest := self._latest_replacing.get(key)) is not None
+                and latest[0] > this_command
+            ]
+            if command != CMD_STOP and (CMD_STOP, None) in newer:
+                return True
+            # A command for one member does not replace that of its group, because the
+            # others still need it. And one that says the same is no reason to fail.
+            return len(newer) == len(keys) and set(newer) != {(command, value)}
 
         async def send() -> None:
             """Send it, and let planned stops know, unless it fails."""
