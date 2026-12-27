@@ -662,7 +662,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             def on_send() -> None:
                 nonlocal sent
                 sent = monotonic()
-                if command in REPLACING:
+                # A repetition is no new command
+                if command in REPLACING and not before:
                     before.update({key: self._latest_sent.get(key, 0) for key in keys})
                     self._latest_sent.update(dict.fromkeys(keys, next(self._numbers)))
 
