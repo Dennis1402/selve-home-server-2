@@ -142,6 +142,9 @@ class Gateway:
         self.drop_next = 0
         """Close this many connections without an answer."""
         self.delay = 0.0
+        """Seconds until a request is carried out."""
+        self.answer_delay = 0.0
+        """Seconds from then until the answer."""
         self.requests: list[str] = []
         self.commands: list[tuple[str, str, int | None]] = []
         self.command_times: list[float] = []
@@ -171,7 +174,10 @@ class Gateway:
         try:
             if self.delay:
                 await asyncio.sleep(self.delay)
-            return await self._answer(name, request)
+            answer = await self._answer(name, request)
+            if self.answer_delay:
+                await asyncio.sleep(self.answer_delay)
+            return answer
         finally:
             self.running -= 1
 

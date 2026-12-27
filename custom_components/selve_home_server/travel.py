@@ -81,14 +81,15 @@ class TravelEstimator:
         """Stop a cover that does not know its target, and runs until it is told.
 
         If the command comes later than the tolerance in seconds, the cover has moved
-        on past its target in the meantime.
+        on past its target in the meantime. If it comes earlier than that, the cover
+        has not reached it yet.
         """
         is_late = self._direction and now - self._arrival > tolerance
         # From an unknown start, the target is always the end
         if is_late and self._position is not None:
             self.set_position(self._travelled(now))
         else:
-            self.stop(now)
+            self.stop(now, tolerance)
 
     def position(self, now: float) -> float | None:
         """Return the position, or None as long as it is unknown."""

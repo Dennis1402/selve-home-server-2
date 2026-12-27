@@ -324,7 +324,8 @@ class SelveClient:
 
         ``is_superseded`` is asked when it is the turn of the command. If a newer one
         has replaced it by then, it is not sent, and SelveSupersededError is raised.
-        Otherwise, ``on_send`` is called right before the command is sent.
+        Otherwise, ``on_send`` is called right before the command is sent, and again
+        before a repetition.
         """
         data: dict[str, Any] = {"cmd": command}
         if value is not None:
@@ -375,6 +376,8 @@ class SelveClient:
                     is_obsolete = is_superseded is not None and is_superseded()
                     if is_obsolete or not (repeat and _was_dropped(err)):
                         raise
+                    if on_send is not None:
+                        on_send()
                     status, text = await self._async_exchange(method, path, query, body)
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as err:
             # "from None", because the original error can contain the URL and with

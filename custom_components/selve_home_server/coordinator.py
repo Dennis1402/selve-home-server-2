@@ -535,8 +535,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         *,
         plan_id: int | None = None,
         **expected: Any,
-    ) -> None:
+    ) -> float:
         """Send a command, and fetch the state soon and often afterwards.
+
+        Return how many seconds the server took to answer.
 
         A cancelled command, e.g. during a reload, does not start a new request. A
         planned stop, which has a ``plan_id``, belongs to an older movement. So it does
@@ -544,7 +546,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         movement has been sent.
         """
         try:
-            await self._async_send_and_expect(
+            answer_time = await self._async_send_and_expect(
                 device, command, value, expected, plan_id=plan_id
             )
         except Exception as err:
@@ -563,6 +565,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             raise
         self._fast_until = monotonic() + FAST_SCAN_WINDOW
         await self.async_request_refresh()
+        return answer_time
 
     async def _async_send_and_expect(
         self,
@@ -572,8 +575,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         expected: Mapping[str, Any],
         *,
         plan_id: int | None,
-    ) -> None:
+    ) -> float:
         """Send a command, and show the expected state until the next update."""
+        answer_time = 0.0
         try:
             if plan_id is not None:
                 await self.client.async_send_command(
@@ -583,7 +587,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     lambda: self._latest_sent.get(device.key, 0) > plan_id,
                 )
             else:
-                await self._async_send_or_repeat(device, command, value)
+                answer_time = await self._async_send_or_repeat(device, command, value)
         except SelveAuthError as err:
             self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
@@ -617,11 +621,14 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 }
                 self.data = replace(self.data, devices={**self.data.devices, **changed})
                 self.async_update_listeners()
+        return answer_time
 
     async def _async_send_or_repeat(
         self, device: SelveDevice, command: str, value: int | None
-    ) -> None:
+    ) -> float:
         """Send a command, and repeat it once if a busy server rejects it.
+
+        Return the seconds from the sending, which the queue can delay, to the answer.
 
         This is only for commeo. The position of an iveo motor is calculated from the
         moment of the command, and nobody knows if a rejected one has moved it.
@@ -657,12 +664,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             # others still need it. And one that says the same is no reason to fail.
             return len(newer) == len(keys) and set(newer) != {(command, value)}
 
-        async def send() -> None:
+        async def send() -> float:
             """Send it, and let planned stops know, unless it fails."""
             before: dict[str, int] = {}
+            sent = 0.0
 
             def on_send() -> None:
-                if command in REPLACING:
+                nonlocal sent
+                sent = monotonic()
+                # A repetition is no new command
+                if command in REPLACING and not before:
                     before.update({key: self._latest_sent.get(key, 0) for key in keys})
                     self._latest_sent.update(dict.fromkeys(keys, next(self._numbers)))
 
@@ -675,9 +686,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 # this command asks only after this.
                 self._latest_sent.update(before)
                 raise
+            return monotonic() - sent
 
         try:
-            await send()
+            return await send()
         except SelveRejectedError:
             if not device.has_feedback or command in NOT_REPEATABLE:
                 raise
@@ -695,9 +707,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 command,
                 device.sid,
             )
-        else:
-            return
-        await send()
+        return await send()
 
     def travel_times(self, key: str) -> TravelTimes:
         """Return the travel times that were measured or entered for a cover."""

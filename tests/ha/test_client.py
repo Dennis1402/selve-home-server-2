@@ -143,6 +143,10 @@ async def test_client_tells_when_a_command_is_sent(
     await client.async_send_command("01", "moveUp", None, lambda: False, on_send)
     assert seen == [[]]
     assert gateway.commands == [("01", "moveUp", None)]
+    seen.clear()
+    gateway.drop_next = 1
+    await client.async_send_command("01", "moveDown", None, lambda: False, on_send)
+    assert seen == [["command"], ["command"] * 2]
 
 
 async def test_replaced_command_is_not_repeated(
