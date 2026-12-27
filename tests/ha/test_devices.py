@@ -475,7 +475,32 @@ async def test_name_that_arrives_late(
     entry = await setup()
     await refresh(hass, entry)
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
-    assert "Schlafzimmer links" in {device.name for device in devices}
+    firmware = {device.name: device.sw_version for device in devices}
+    assert firmware["Schlafzimmer links"] == "17.12.04.01"
+
+
+async def test_update_of_the_server(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """The device page shows the new firmware and name without a reload."""
+    entry = await setup()
+    registry = dr.async_get(hass)
+
+    def server() -> tuple[str | None, str | None]:
+        device = registry.async_get(entry.runtime_data.hub_id)
+        assert device is not None
+        return device.name, device.sw_version
+
+    assert server() == ("SELVE-Home", "1.13.6")
+    gateway.info.update(name="Zuhause", msv="1.14.1")
+    entry.runtime_data._info_expires = 0
+    await refresh(hass, entry)
+    assert server() == ("Zuhause", "1.14.1")
+    # An answer without these values changes nothing
+    del gateway.info["msv"]
+    entry.runtime_data._info_expires = 0
+    await refresh(hass, entry)
+    assert server() == ("Zuhause", "1.14.1")
 
 
 @pytest.mark.parametrize("answer", ["error", "nothing"])
