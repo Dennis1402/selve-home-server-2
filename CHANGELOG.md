@@ -7,6 +7,7 @@ The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list 
 - iveo plugs keep their last state after a restart of Home Assistant or a reload. Before, it was unknown.
 - A group of iveo plugs and its members now show the same state.
 - If a planned stop of an iveo cover comes closer during an update, the rest of the update now waits for it. Before, only the start of an update did, so a stop could be late.
+- iveo covers now stop more exactly at positions such as 50 %. Before, the time that the Home Server took to answer was added to the movement. With an answer after 0.2 seconds and a travel time of 18 seconds, that was about 1 %, so 49 % was shown instead of 50 %.
 - If you turn off **Estimate positions** or **Import groups**, the entities and groups that are no longer needed are now removed. Before, they stayed behind as unavailable.
 - A saved password can now be removed with **Reconfigure**.
 - If a commeo command is rejected and you send a newer one before it is repeated, the message now says that it was replaced.

@@ -59,6 +59,8 @@ def test_stop_by_command(
         # At the arrival
         (0, 50, 50),
         # Inside and outside the tolerance
+        (-STOP_TOLERANCE / 2, 50, 50),
+        (-STOP_TOLERANCE * 2, 49, 52),
         (STOP_TOLERANCE / 2, 50, 50),
         (STOP_TOLERANCE * 2, 51, 48),
         # Long after the arrival
@@ -77,7 +79,14 @@ def test_stop_around_the_arrival(late: float, opened: float, closed: float) -> N
 @pytest.mark.parametrize("target", [None, 50])
 @pytest.mark.parametrize(
     ("late", "position"),
-    [(-2, None), (0, 100), (STOP_TOLERANCE / 2, 100), (STOP_TOLERANCE * 2, 100)],
+    [
+        (-2, None),
+        (-STOP_TOLERANCE * 2, None),
+        (-STOP_TOLERANCE / 2, 100),
+        (0, 100),
+        (STOP_TOLERANCE / 2, 100),
+        (STOP_TOLERANCE * 2, 100),
+    ],
 )
 def test_stop_after_an_unknown_start(
     target: float | None, late: float, position: float | None
