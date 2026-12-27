@@ -10,6 +10,10 @@ from typing import Any
 import pytest
 
 from custom_components.selve_home_server import binary_sensor, button, sensor
+from custom_components.selve_home_server.const import (
+    ISSUE_HIDDEN_TRAVEL_TIMES,
+    SERVICE_CLEAR_SAVED_POSITION,
+)
 
 FOLDER = Path(sensor.__file__).parent
 
@@ -81,3 +85,22 @@ def test_message_about_a_lost_sensor_has_an_icon() -> None:
     """The icon tells apart the messages that share a device class."""
     icons = load("icons.json")["entity"]["binary_sensor"]
     assert icons["sensor_lost"]["default"] != icons["sensor_lost"]["state"]["on"]
+
+
+def test_actions_are_described() -> None:
+    """Every action has a name, a description and an icon."""
+    lines = (FOLDER / "services.yaml").read_text("utf-8").splitlines()
+    actions = {line.rstrip(":") for line in lines if line and not line.startswith(" ")}
+    assert actions == {SERVICE_CLEAR_SAVED_POSITION}
+    assert load("icons.json")["services"].keys() == actions
+    texts = load("translations/en.json")["services"]
+    assert texts.keys() == actions
+    assert all(text["name"] and text["description"] for text in texts.values())
+
+
+def test_messages_are_translated() -> None:
+    """The message in the settings has a title and says what to do."""
+    options = load("translations/en.json")["options"]["step"]["init"]["data"]
+    issue = load("translations/en.json")["issues"][ISSUE_HIDDEN_TRAVEL_TIMES]
+    assert issue["title"]
+    assert f"**{options['ignore_position']}**" in issue["description"]

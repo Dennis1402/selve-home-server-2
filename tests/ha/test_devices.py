@@ -709,3 +709,59 @@ async def test_pause_between_questions_for_a_name(
         coordinator._delay_details("cm_x")
         pauses.append(coordinator._next_attempts.get("cm_x", 0.0))
     assert pauses == [0, 300, 600, 1200, 2400, 3600, 3600]
+
+
+@pytest.mark.parametrize(("sid", "key"), [("01", "cm_0000006d"), ("04", "iv_01")])
+async def test_taught_in_again_leaves_nothing_behind(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    sid: str,
+    key: str,
+) -> None:
+    """Listeners, covers and entries are the same after several rounds."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    registry, devices = er.async_get(hass), dr.async_get(hass)
+
+    def count() -> tuple[int, ...]:
+        return (
+            len(coordinator._listeners),
+            len(coordinator.motors),
+            len(coordinator._group_updates),
+            len(er.async_entries_for_config_entry(registry, entry.entry_id)),
+            len(dr.async_entries_for_config_entry(devices, entry.entry_id)),
+            sum(len(added) for added in coordinator.added_devices),
+        )
+
+    before = count()
+    old = coordinator.motors[key]
+    for _ in range(2):
+        cover = registry.async_get(entity_id("cover", key))
+        assert cover is not None
+        assert cover.device_id is not None
+        device = devices.async_get(cover.device_id)
+        assert device is not None
+        missing = gateway.devices.pop(sid)
+        await refresh(hass, entry)
+        assert await async_remove_config_entry_device(hass, entry, device)
+        devices.async_remove_device(device.id)
+        await hass.async_block_till_done()
+        assert key not in coordinator.motors
+        gateway.devices[sid] = missing
+        await refresh(hass, entry)
+        assert count() == before
+    assert coordinator.motors[key] is not old
+
+
+async def test_old_cover_does_not_remove_a_newer_one(setup: Setup) -> None:
+    """The order of removing and adding does not matter."""
+    coordinator = (await setup()).runtime_data
+    old, new = coordinator.motors["iv_01"], coordinator.motors["cm_0000006d"]
+    remove_old = coordinator.async_register_motor("test", old)
+    remove_new = coordinator.async_register_motor("test", new)
+    remove_old()
+    assert coordinator.motors["test"] is new
+    remove_new()
+    assert "test" not in coordinator.motors

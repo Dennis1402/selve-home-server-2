@@ -9,14 +9,16 @@ import asyncio
 from typing import Any
 
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.selve_home_server.models import DeviceDetails
 from homeassistant.components.cover import CoverEntityFeature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from tests.gateway import Gateway
 
-from .common import Find, Setup, call, position_of, state_of
+from .common import Find, Setup, call, position_of, refresh, state_of
 
 FIRST, SECOND, GROUP = "iv_01", "iv_02", "group_iv_0000000a"
 
@@ -152,4 +154,138 @@ async def test_group_with_a_disabled_member_has_no_slider(
     )
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
+    assert not has_slider(hass, group)
+
+
+async def make_awning(hass: HomeAssistant, entry: MockConfigEntry, *keys: str) -> None:
+    """Tell the type of iveo motors, which the server does not know so far."""
+    details = {key: DeviceDetails(profile=3) for key in keys}
+    entry.runtime_data._details.update(details)
+    await refresh(hass, entry)
+
+
+async def test_group_of_shutter_and_awning_goes_to_a_position(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A mixed group counts like a shutter, so the awning goes the other way."""
+    entry = await setup({FIRST: times(100), SECOND: times(0)})
+    await make_awning(hass, entry, SECOND)
+    shutter, awning, group = (entity_id("cover", k) for k in (FIRST, SECOND, GROUP))
+    # Both are up
+    assert position_of(hass, group) == 100
+    await call(hass, "cover.set_cover_position", group, position=30)
+    assert state_of(hass, group).state == "closing"
+    await asyncio.sleep(1.1)
+    assert sorted(gateway.commands) == [
+        ("04", "moveDown", None),
+        ("04", "stop", None),
+        ("09", "moveDown", None),
+        ("09", "stop", None),
+    ]
+    found = [position_of(hass, cover) for cover in (shutter, awning, group)]
+    assert found == pytest.approx([30, 70, 30], abs=2)
+
+
+async def test_group_of_awnings_goes_to_a_position(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If all of them are awnings, the group counts like them."""
+    entry = await setup({FIRST: times(0), SECOND: times(0)})
+    await make_awning(hass, entry, FIRST, SECOND)
+    covers = [entity_id("cover", key) for key in (FIRST, SECOND, GROUP)]
+    await call(hass, "cover.set_cover_position", covers[2], position=30)
+    assert {command for _, command, _ in gateway.commands} == {"moveDown"}
+    await asyncio.sleep(0.8)
+    assert [position_of(hass, c) for c in covers] == pytest.approx([30] * 3, abs=2)
+
+
+async def test_inverted_positions_do_not_change_calculated_ones(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """They follow from the movement, for the group as well as for its members."""
+    await setup(
+        {FIRST: times(100), SECOND: times(100)}, options={"invert_position": True}
+    )
+    covers = [entity_id("cover", key) for key in (FIRST, SECOND, GROUP)]
+    await call(hass, "cover.set_cover_position", covers[2], position=70)
+    assert {command for _, command, _ in gateway.commands} == {"moveDown"}
+    await asyncio.sleep(0.8)
+    assert [position_of(hass, c) for c in covers] == pytest.approx([70] * 3, abs=2)
+
+
+async def test_group_position_needs_all_members(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The average of those that are known would be wrong."""
+    await setup({FIRST: times(40), SECOND: times(None)})
+    group = entity_id("cover", GROUP)
+    assert position_of(hass, group) is None
+    # The travel times are complete, so the slider is there all the same
+    assert has_slider(hass, group)
+    await call(hass, "cover.open_cover", entity_id("cover", SECOND))
+    await asyncio.sleep(1.2)
+    assert position_of(hass, group) == 70
+
+
+async def test_stop_one_member_of_a_moving_group(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """It gets no second stop, and the other one still goes to the target."""
+    await setup({FIRST: times(100, 3.0), SECOND: times(100, 3.0)})
+    first, second, group = (entity_id("cover", k) for k in (FIRST, SECOND, GROUP))
+    await call(hass, "cover.set_cover_position", group, position=50)
+    await asyncio.sleep(0.6)
+    await call(hass, "cover.stop_cover", first)
+    stopped = position_of(hass, first)
+    assert stopped is not None
+    assert stopped > 60
+    assert state_of(hass, second).state == state_of(hass, group).state == "closing"
+    await asyncio.sleep(1.3)
+    assert gateway.commands[2:] == [("04", "stop", None), ("09", "stop", None)]
+    assert position_of(hass, first) == stopped
+    assert position_of(hass, second) == pytest.approx(50, abs=2)
+    assert position_of(hass, group) == pytest.approx((stopped + 50) / 2, abs=2)
+
+
+async def test_stop_a_member_before_it_starts(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Its movement is never sent, and the action says so. The other one goes on."""
+    entry = await setup({FIRST: times(100), SECOND: times(100)})
+    first, second, group = (entity_id("cover", k) for k in (FIRST, SECOND, GROUP))
+    gateway.delay = 0.1
+    busy = hass.async_create_task(entry.runtime_data.client.async_get_states())
+    await asyncio.sleep(0.02)
+    move = hass.async_create_task(
+        call(hass, "cover.set_cover_position", group, position=40)
+    )
+    await asyncio.sleep(0.02)
+    await call(hass, "cover.stop_cover", first)
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await move
+    await busy
+    gateway.delay = 0
+    await asyncio.sleep(1)
+    assert gateway.commands == [
+        ("04", "stop", None),
+        ("09", "moveDown", None),
+        ("09", "stop", None),
+    ]
+    assert position_of(hass, first) == 100
+    assert position_of(hass, second) == pytest.approx(40, abs=3)
+
+
+async def test_member_that_is_disabled_on_its_way(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The group loses its slider at once, and does not move forever."""
+    await setup({FIRST: times(100), SECOND: times(0)})
+    group = entity_id("cover", GROUP)
+    await call(hass, "cover.close_cover", entity_id("cover", FIRST))
+    assert state_of(hass, group).state == "closing"
+    er.async_get(hass).async_update_entity(
+        entity_id("cover", FIRST), disabled_by=er.RegistryEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    assert state_of(hass, group).state == "closed"
     assert not has_slider(hass, group)

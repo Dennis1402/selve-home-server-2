@@ -17,6 +17,9 @@ CONF_IVEO_SWITCHES: Final = "iveo_switches"
 # Only a field of the form, it is not saved
 CONF_REMOVE_PASSWORD: Final = "remove_password"
 
+SERVICE_CLEAR_SAVED_POSITION: Final = "clear_saved_position"
+ISSUE_HIDDEN_TRAVEL_TIMES: Final = "hidden_travel_times"
+
 DEFAULT_SCAN_INTERVAL: Final = 15
 MIN_SCAN_INTERVAL: Final = 5
 MAX_SCAN_INTERVAL: Final = 300

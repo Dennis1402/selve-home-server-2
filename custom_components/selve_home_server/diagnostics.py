@@ -68,7 +68,9 @@ async def async_get_config_entry_diagnostics(
                 "profile": device.profile,
                 "hardware": device.hardware,
                 "position": device.position,
+                "position_source": coordinator.position_source(device),
                 "travel_times": asdict(coordinator.travel_times(key)),
+                "manages_positions": coordinator.manages_positions(device),
                 "saved_positions": coordinator.stored_positions(key),
                 "is_group": device.is_group,
             }

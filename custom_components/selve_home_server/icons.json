@@ -50,5 +50,8 @@
       "heating": { "default": "mdi:radiator" },
       "light": { "default": "mdi:lightbulb-outline", "state": { "on": "mdi:lightbulb" } }
     }
+  },
+  "services": {
+    "clear_saved_position": { "service": "mdi:bookmark-remove-outline" }
   }
 }

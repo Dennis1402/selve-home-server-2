@@ -1,0 +1,5 @@
+clear_saved_position:
+  target:
+    entity:
+      integration: selve_home_server
+      domain: number

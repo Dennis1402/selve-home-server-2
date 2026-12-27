@@ -193,6 +193,8 @@ class SelveCover(SelveBaseCover):
         self._learning_direction = 0
         self._learning_started = 0.0
         self._cancel_learning_timeout: CALLBACK_TYPE | None = None
+        # While a learning run is about to start, or its time is written
+        self._is_learning_busy = False
         is_configured = coordinator.travel_times(device.key).configured
         if device.has_feedback and (device.position is not None or not is_configured):
             # The saved position is outdated, unless all movements are calculated
@@ -270,14 +272,24 @@ class SelveCover(SelveBaseCover):
         return bool(self._learning_direction)
 
     async def async_start_learning(self) -> None:
-        """Start a full run to the other end to measure its time."""
+        """Start a full run to the other end to measure its time.
+
+        A second press changes nothing. Otherwise, the time would start again on the
+        way, and would be too short.
+        """
+        if self._is_learning_busy or self.is_learning:
+            return
         position = self.current_cover_position
         if self.is_closed is None or position not in (None, 0, 100):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="learning_needs_end"
             )
         direction = OPENING if self.is_closed else CLOSING
-        await self._async_send_instead(self._movement(direction)[0])
+        self._is_learning_busy = True
+        try:
+            await self._async_send_instead(self._movement(direction)[0])
+        finally:
+            self._is_learning_busy = False
         self._sent_direction = direction
         self._learning_started = monotonic()
         self._learning_direction = direction
@@ -290,22 +302,36 @@ class SelveCover(SelveBaseCover):
         self.coordinator.async_update_listeners()
 
     async def async_finish_learning(self) -> None:
-        """Save the time, because the motor has reached its end."""
-        direction = self._learning_direction
-        duration = round(monotonic() - self._learning_started, 1)
+        """Save the time, because the motor has reached its end.
+
+        A second press changes nothing, because its time would be too long.
+        """
+        if self._is_learning_busy:
+            return
+        direction, started = self._learning_direction, self._learning_started
+        duration = round(monotonic() - started, 1)
         if not direction or duration < MIN_TRAVEL_TIME:
             self.async_cancel_learning()
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="learning_too_short"
             )
-        self._end_learning()
-        self._forget_destination()
-        position = _end_of(direction)
-        self._estimator.set_position(position)
-        times = {"opening" if direction == OPENING else "closing": duration}
-        await self.coordinator.async_store_now(
-            self.device_key, position=position, **times
-        )
+        self._is_learning_busy = True
+        try:
+            await self.coordinator.async_store_now(
+                self.device_key,
+                **{"opening" if direction == OPENING else "closing": duration},
+            )
+        finally:
+            self._is_learning_busy = False
+            # A new command may have ended the run while the time was written. Then the
+            # cover is not at its end anymore.
+            if self.is_learning and self._learning_started == started:
+                self._end_learning()
+                self._forget_destination()
+                position = _end_of(direction)
+                self._estimator.set_position(position)
+                self.coordinator.async_store_travel(self.device_key, position=position)
+            self.coordinator.async_update_listeners()
 
     @callback
     def async_cancel_learning(self) -> None:
@@ -374,11 +400,17 @@ class SelveCover(SelveBaseCover):
 
     async def async_open_cover_tilt(self, **kwargs: Any) -> None:
         """Turn the slats one step up."""
-        await self._async_send(CMD_STEP_UP)
+        await self._async_step(CMD_STEP_UP)
 
     async def async_close_cover_tilt(self, **kwargs: Any) -> None:
         """Turn the slats one step down."""
-        await self._async_send(CMD_STEP_DOWN)
+        await self._async_step(CMD_STEP_DOWN)
+
+    async def _async_step(self, command: str) -> None:
+        await self._async_send(command)
+        if self.is_learning:
+            # The motor does not go on to its end, so the time would be wrong
+            self.async_cancel_plans()
 
     def _direction_to(self, target: int) -> int:
         """Return the direction to a position, or 0 if it is reached or unknown."""
@@ -764,6 +796,10 @@ class SelveCover(SelveBaseCover):
             # Nobody will stop the motor anymore, so its position is unknown
             self.async_cancel_plans()
             self._forget_position()
+        elif self._estimator.direction:
+            # It goes on to its target, but nobody follows it there. Without this, its
+            # groups would show the movement forever.
+            self._estimator.stop(monotonic(), MAX_TRAVEL_TIME)
         self._end_learning()
         self._forget_destination()
         if self._cancel_tick is not None:
@@ -774,7 +810,9 @@ class SelveCover(SelveBaseCover):
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
         """Keep running when the entity is renamed (Home Assistant 2026.11)."""
-        super().async_entity_id_changed(old_entity_id)
+        # Older versions do not have this method, and never call it
+        parent: Any = super()
+        parent.async_entity_id_changed(old_entity_id)
 
 
 class SelveCoverGroup(SelveBaseCover):
@@ -810,14 +848,14 @@ class SelveCoverGroup(SelveBaseCover):
         return self.coordinator.members_of(self.device)
 
     @property
-    def _positionable_motors(self) -> list[Motor]:
-        """Return the covers of all members, or nothing if one cannot be stopped.
+    def _positionable_motors(self) -> list[tuple[SelveDevice, Motor]]:
+        """Return all members and their covers, or nothing if one cannot be stopped.
 
         This is the case without travel times, or if the cover is disabled.
         """
         members = self._members
         found = [
-            motor
+            (member, motor)
             for member in members
             if self.coordinator.manages_positions(member)
             and (motor := self.coordinator.motors.get(member.key)) is not None
@@ -905,13 +943,20 @@ class SelveCoverGroup(SelveBaseCover):
     async def _async_move_members(self, target: int) -> None:
         """Move each iveo motor on its own, because each needs its own stop."""
         motors = self._positionable_motors
-        if not motors or any(motor.current_cover_position is None for motor in motors):
+        if not motors or any(
+            motor.current_cover_position is None for _, motor in motors
+        ):
             # Before the first command, so that not only some of them move
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="position_unknown"
             )
         results = await asyncio.gather(
-            *(motor.async_set_cover_position(position=target) for motor in motors),
+            *(
+                motor.async_set_cover_position(
+                    position=target if self._counts_like(member) else 100 - target
+                )
+                for member, motor in motors
+            ),
             return_exceptions=True,
         )
         # The others still go to their target, so an error waits until all have started

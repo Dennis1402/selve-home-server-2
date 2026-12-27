@@ -136,14 +136,16 @@ class SelveAutomaticSwitch(SelveEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Switch to automatic mode."""
-        device = self.device
         await self.coordinator.async_send_command(
-            device, CMD_AUTOMATIC, flags=device.flags | DeviceFlags.AUTOMATIC
+            self.device,
+            CMD_AUTOMATIC,
+            flags=lambda device: device.flags | DeviceFlags.AUTOMATIC,
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Switch to manual mode."""
-        device = self.device
         await self.coordinator.async_send_command(
-            device, CMD_MANUAL, flags=device.flags & ~DeviceFlags.AUTOMATIC
+            self.device,
+            CMD_MANUAL,
+            flags=lambda device: device.flags & ~DeviceFlags.AUTOMATIC,
         )

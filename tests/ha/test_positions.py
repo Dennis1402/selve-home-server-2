@@ -1053,3 +1053,120 @@ async def test_saved_position_of_commeo_without_times(
     """Without both travel times, a saved position can be outdated after a restart."""
     await setup({"cm_0000006d": {"closing": 1.0, "position": 0}}, options=CALCULATED)
     assert position_of(hass, entity_id("cover", "cm_0000006d")) is None
+
+
+async def test_second_press_during_a_learning_run(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """It neither starts the time again nor makes it longer."""
+    entry = await setup()
+    start, finish = (
+        entity_id("button", f"iv_01_learn_{name}") for name in ("start", "finish")
+    )
+    motor = entry.runtime_data.motors["iv_01"]
+    gateway.delay = 0.1
+    await asyncio.gather(*(call(hass, "button.press", start) for _ in range(2)))
+    # A press that was already on its way when the first one was done
+    await motor.async_start_learning()
+    assert names(gateway) == ["moveDown"]
+    gateway.delay = 0
+    await asyncio.sleep(0.4)
+    store = entry.runtime_data._store
+    write = store.async_save
+
+    async def slow(data: Any) -> None:
+        await asyncio.sleep(0.4)
+        await write(data)
+
+    with (
+        patch("custom_components.selve_home_server.cover.MIN_TRAVEL_TIME", 0.1),
+        patch.object(store, "async_save", side_effect=slow) as save,
+    ):
+        first = hass.async_create_task(call(hass, "button.press", finish))
+        await asyncio.sleep(0.1)
+        await call(hass, "button.press", finish)
+        await first
+    save.assert_called_once()
+    times = entry.runtime_data.travel_times("iv_01")
+    assert times.closing == pytest.approx(0.4, abs=0.15)
+    assert state_of(hass, finish).state == "unavailable"
+
+
+async def test_new_command_while_a_travel_time_is_written(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The time is right, but the cover is not at its end anymore."""
+    entry = await setup(FAST)
+    cover = entity_id("cover", "iv_01")
+    await call(hass, "button.press", entity_id("button", "iv_01_learn_start"))
+    await asyncio.sleep(0.3)
+    store = entry.runtime_data._store
+    write = store.async_save
+
+    async def move(data: Any) -> None:
+        await call(hass, "cover.open_cover", cover)
+        await write(data)
+
+    with (
+        patch("custom_components.selve_home_server.cover.MIN_TRAVEL_TIME", 0.1),
+        patch.object(store, "async_save", side_effect=move),
+    ):
+        finish = entity_id("button", "iv_01_learn_finish")
+        await call(hass, "button.press", finish)
+    assert state_of(hass, cover).state == "opening"
+    assert entry.runtime_data.travel_times("iv_01").closing < 1
+    await asyncio.sleep(1.2)
+    assert position_of(hass, cover) == 100
+
+
+async def test_travel_time_that_cannot_be_written(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The run ends with an error, and the old time stays."""
+    entry = await setup(FAST)
+    await call(hass, "button.press", entity_id("button", "iv_01_learn_start"))
+    await asyncio.sleep(0.3)
+    finish = entity_id("button", "iv_01_learn_finish")
+    with (
+        patch("custom_components.selve_home_server.cover.MIN_TRAVEL_TIME", 0.1),
+        patch.object(entry.runtime_data._store, "async_save", side_effect=OSError),
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await call(hass, "button.press", finish)
+    assert error.value.translation_key == "storage_failed"
+    assert entry.runtime_data.travel_times("iv_01").closing == 1.0
+    assert state_of(hass, finish).state == "unavailable"
+    # The cover is there all the same
+    assert position_of(hass, entity_id("cover", "iv_01")) == 0
+
+
+@pytest.mark.parametrize("service", ["open_cover_tilt", "close_cover_tilt"])
+async def test_tilt_ends_a_learning_run(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, service: str
+) -> None:
+    """The motor stops for it, unless the server refuses the step."""
+    key = "cm_00000070"
+    times = {"opening": 20.0, "closing": 20.0, "position": 100}
+    await setup({key: times}, options={"ignore_position": True})
+    cover = entity_id("cover", key)
+    finish = entity_id("button", f"{key}_learn_finish")
+    await call(hass, "button.press", entity_id("button", f"{key}_learn_start"))
+    gateway.reject_next = 1
+    with pytest.raises(HomeAssistantError):
+        await call(hass, f"cover.{service}", cover)
+    assert state_of(hass, finish).state != "unavailable"
+    await call(hass, f"cover.{service}", cover)
+    assert state_of(hass, finish).state == "unavailable"
+    assert position_of(hass, cover) is None
+
+
+async def test_tilt_keeps_the_calculated_position(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Turning the slats does not move the blind."""
+    key = "cm_00000070"
+    times = {"opening": 20.0, "closing": 20.0, "position": 40}
+    await setup({key: times}, options={"ignore_position": True})
+    cover = entity_id("cover", key)
+    await call(hass, "cover.open_cover_tilt", cover)
+    assert position_of(hass, cover) == 40

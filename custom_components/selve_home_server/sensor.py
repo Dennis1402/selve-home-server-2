@@ -111,6 +111,9 @@ POSITION_SENSORS = tuple(
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=0,
         entity_category=EntityCategory.DIAGNOSTIC,
+        # Like the buttons that save a position in the motor. Without them, the
+        # position stays unknown.
+        entity_registry_enabled_default=False,
         slot=slot,
     )
     for slot in (1, 2)

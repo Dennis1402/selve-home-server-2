@@ -16,28 +16,34 @@ from custom_components.selve_home_server.diagnostics import (
 from custom_components.selve_home_server.models import parse_gateway_info
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceNotSupported,
+    ServiceValidationError,
+)
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_component import DATA_INSTANCES
+from homeassistant.util.file import WriteError
 from tests.gateway import MAC, Gateway
 
 from .common import Find, Setup, call, position_of, refresh, state_of
 
 TIMES: dict[str, Any] = {"opening": 20.0, "closing": 20.0, "position": 100}
 COORDINATOR = "custom_components.selve_home_server.coordinator"
+STORE = "homeassistant.helpers.storage.Store"
 SHUTTER = "cm_0000006d"
 AWNING = "cm_0000006f"
 BLIND = "cm_00000070"
 
 
-def enable_save_buttons(hass: HomeAssistant, *devices: str) -> None:
-    """Enable the buttons of commeo motors, which are disabled at first."""
+def enable_motor_positions(hass: HomeAssistant, *devices: str) -> None:
+    """Enable what is disabled at first, because commeo motors save by themselves."""
     for device in devices:
         for slot in (1, 2):
-            key = f"{device}_save_position_{slot}"
-            er.async_get(hass).async_get_or_create(
-                "button", DOMAIN, f"{MAC}_{key}", disabled_by=None
-            )
+            for platform, key in (("button", "save_position"), ("sensor", "position")):
+                er.async_get(hass).async_get_or_create(
+                    platform, DOMAIN, f"{MAC}_{device}_{key}_{slot}", disabled_by=None
+                )
 
 
 async def test_unsaved_position_cannot_be_used(
@@ -153,7 +159,7 @@ async def test_commeo_shows_the_position_of_the_cover(  # noqa: PLR0917
     """What was saved counts like the cover, also for awnings and when inverted."""
     for sid in ("01", "06", "07"):
         gateway.devices[sid]["states"]["position"] = "40"
-    enable_save_buttons(hass, *expected)
+    enable_motor_positions(hass, *expected)
     entry = await setup(options=options)
     for key, position in expected.items():
         sensor = entity_id("sensor", f"{key}_position_1")
@@ -180,7 +186,7 @@ async def test_commeo_rejects_the_saving(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """Home Assistant only remembers what the motor has saved."""
-    enable_save_buttons(hass, BLIND)
+    enable_motor_positions(hass, BLIND)
     await setup()
     gateway.reject_next = 1
     gateway.reject_code = "000001"
@@ -215,7 +221,7 @@ async def test_commeo_does_not_save_at_an_unknown_place(  # noqa: PLR0917
     monkeypatch.setattr(f"{COORDINATOR}.MAX_POSITION_GAP", 0)
     states = gateway.devices["07"]["states"]
     states["position"] = position
-    enable_save_buttons(hass, BLIND)
+    enable_motor_positions(hass, BLIND)
     entry = await setup()
     sensor = entity_id("sensor", f"{BLIND}_position_1")
     save = entity_id("button", f"{BLIND}_save_position_1")
@@ -298,7 +304,7 @@ async def test_inverting_never_moves_a_saved_position(  # noqa: PLR0917
     """After the option was changed, a saved position is still where the cover is."""
     sid = {SHUTTER: "01", AWNING: "06"}[key]
     gateway.devices[sid]["states"]["position"] = "20"
-    enable_save_buttons(hass, key)
+    enable_motor_positions(hass, key)
     options = {"ignore_position": calculated, "invert_position": inverted}
     entry = await setup({key: {**TIMES, "position": 30}}, options=options)
     platform = "number" if calculated else "sensor"
@@ -336,6 +342,7 @@ async def test_commeo_without_position_at_the_start(
     """After a restart of the server, a motor can have no position for a moment."""
     states = gateway.devices["01"]["states"]
     position = states.pop("position")
+    enable_motor_positions(hass, SHUTTER)
     entry = await setup({SHUTTER: {**TIMES, "motor_position_1": 40}})
     registry = er.async_get(hass)
 
@@ -367,6 +374,7 @@ async def test_legacy_storage(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A storage of 1.5.5 keeps its values, and has no positions of motors yet."""
+    enable_motor_positions(hass, SHUTTER)
     await setup(
         {"iv_01": {**TIMES, "saved_position_1": 40}, SHUTTER: {"position": None}}
     )
@@ -423,9 +431,10 @@ async def test_saved_position_is_shown_after_the_write(
     with (
         patch.object(store, "async_save", side_effect=OSError),
         patch.object(entry.runtime_data, "async_update_listeners") as update,
-        pytest.raises(OSError),
+        pytest.raises(HomeAssistantError) as error,
     ):
         await entry.runtime_data.async_save_position("iv_01", 1, 40)
+    assert error.value.translation_key == "storage_failed"
     update.assert_not_called()
     with patch.object(store, "async_save", side_effect=check) as save:
         await call(hass, "number.set_value", number, value=40)
@@ -524,7 +533,7 @@ async def test_calculated_commeo_uses_its_own_positions(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """What the motor has saved and what Home Assistant has saved do not mix."""
-    enable_save_buttons(hass, SHUTTER)
+    enable_motor_positions(hass, SHUTTER)
     entry = await setup({SHUTTER: {**TIMES, "position": 20}})
     await call(hass, "button.press", entity_id("button", f"{SHUTTER}_save_position_1"))
     assert state_of(hass, entity_id("sensor", f"{SHUTTER}_position_1")).state == "100"
@@ -552,7 +561,11 @@ async def test_calculated_commeo_uses_its_own_positions(
 async def test_one_entity_for_each_position(
     hass: HomeAssistant, setup: Setup, entity_id: Find
 ) -> None:
-    """The device page shows each position once, in the right section."""
+    """The device page shows each position once, in the right section.
+
+    Where the motor saves its positions, they start disabled like the save buttons.
+    Otherwise, they would stay unknown.
+    """
     await setup()
     registry = er.async_get(hass)
     for platform, other, key, category in (
@@ -563,7 +576,12 @@ async def test_one_entity_for_each_position(
             entity = registry.async_get(entity_id(platform, f"{key}_position_{slot}"))
             assert entity is not None
             assert entity.entity_category is category
-            assert entity.disabled_by is None
+            save = registry.async_get(
+                entity_id("button", f"{key}_save_position_{slot}")
+            )
+            assert save is not None
+            is_disabled = key == SHUTTER
+            assert entity.disabled is save.disabled is is_disabled
             unique_id = f"{MAC}_{key}_position_{slot}"
             assert registry.async_get_entity_id(other, DOMAIN, unique_id) is None
 
@@ -596,7 +614,7 @@ async def test_commeo_notes_where_the_motor_is_now(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """The last update can be older than a movement with a hand-held transmitter."""
-    enable_save_buttons(hass, BLIND)
+    enable_motor_positions(hass, BLIND)
     await setup()
     assert position_of(hass, entity_id("cover", BLIND)) == 70
     gateway.devices["07"]["states"]["position"] = "55"
@@ -609,7 +627,7 @@ async def test_commeo_moved_by_its_group_is_not_saved(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """Right after the command for a group, the state of its members is still old."""
-    enable_save_buttons(hass, SHUTTER)
+    enable_motor_positions(hass, SHUTTER)
     await setup()
     await call(hass, "cover.close_cover", entity_id("cover", "group_cm_00000002"))
     with pytest.raises(ServiceValidationError) as error:
@@ -624,7 +642,7 @@ async def test_commeo_starts_while_it_is_saved(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """Nobody knows where the motor was, so the old value must not stay either."""
-    enable_save_buttons(hass, BLIND)
+    enable_motor_positions(hass, BLIND)
     entry = await setup({BLIND: {"motor_position_1": 20}})
     coordinator = entry.runtime_data
     sensor = entity_id("sensor", f"{BLIND}_position_1")
@@ -657,7 +675,7 @@ async def test_commeo_is_not_saved_without_a_current_state(  # noqa: PLR0917
     message: str,
 ) -> None:
     """During a short gap, the last state stays, but it may be outdated."""
-    enable_save_buttons(hass, BLIND)
+    enable_motor_positions(hass, BLIND)
     await setup({BLIND: {"motor_position_1": 0}})
     gateway.mode = mode
     with pytest.raises(HomeAssistantError) as error:
@@ -673,7 +691,7 @@ async def test_calculated_commeo_without_travel_times_saves_in_the_motor(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """The position is never known then, so this must not be a condition."""
-    enable_save_buttons(hass, SHUTTER)
+    enable_motor_positions(hass, SHUTTER)
     entry = await setup(
         {SHUTTER: {"motor_position_1": 40}}, options={"ignore_position": True}
     )
@@ -744,3 +762,222 @@ async def test_groups_have_no_saved_positions(
     prefix = f"{MAC}_group_"
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
     assert [e.domain for e in entities if e.unique_id.startswith(prefix)] == ["cover"]
+
+
+async def test_known_sensor_stays_enabled(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The new default does not touch what an older version has added."""
+    enable_motor_positions(hass, SHUTTER)
+    await setup({SHUTTER: {"motor_position_1": 40}})
+    assert state_of(hass, entity_id("sensor", f"{SHUTTER}_position_1")).state == "60"
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+async def test_clear_a_saved_position(  # noqa: PLR0917
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    slot: int,
+) -> None:
+    """It is unsaved again, also after a reload, and the other one stays."""
+    entry = await setup(
+        {"iv_01": {**TIMES, "saved_position_1": 0, "saved_position_2": 60}}
+    )
+    other = 3 - slot
+    numbers = {n: entity_id("number", f"iv_01_position_{n}") for n in (1, 2)}
+    buttons = {n: entity_id("button", f"iv_01_go_position_{n}") for n in (1, 2)}
+    before = state_of(hass, numbers[other]).state
+    # Twice, because it does not matter if nothing is saved
+    for _ in range(2):
+        await call(hass, f"{DOMAIN}.clear_saved_position", numbers[slot])
+    for _ in range(2):
+        assert state_of(hass, numbers[slot]).state == "unknown"
+        assert state_of(hass, buttons[slot]).state == "unavailable"
+        assert state_of(hass, numbers[other]).state == before
+        assert state_of(hass, buttons[other]).state != "unavailable"
+        saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["iv_01"]
+        assert saved[f"saved_position_{slot}"] is None
+        assert saved["opening"] == 20.0
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert gateway.commands == []
+    await call(hass, "number.set_value", numbers[slot], value=30)
+    assert state_of(hass, buttons[slot]).attributes["position"] == 30
+
+
+async def test_only_saved_positions_can_be_cleared(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The travel times are numbers as well, and a device is not precise enough."""
+    await setup({"iv_01": {**TIMES, "saved_position_1": 0, "saved_position_2": 60}})
+    positions = [entity_id("number", f"iv_01_position_{slot}") for slot in (1, 2)]
+    time = entity_id("number", "iv_01_opening_time")
+    number = er.async_get(hass).async_get(positions[0])
+    assert number is not None
+    with pytest.raises(ServiceNotSupported):
+        await call(hass, f"{DOMAIN}.clear_saved_position", time)
+    # Home Assistant leaves out configuration entities if a device is the target
+    await hass.services.async_call(
+        DOMAIN, "clear_saved_position", {"device_id": number.device_id}, blocking=True
+    )
+    assert [state_of(hass, entity).state for entity in positions] == ["0", "60"]
+    assert state_of(hass, time).state == "20.0"
+    # Both at once
+    await hass.services.async_call(
+        DOMAIN, "clear_saved_position", {"entity_id": positions}, blocking=True
+    )
+    assert [state_of(hass, entity).state for entity in positions] == ["unknown"] * 2
+
+
+async def test_failed_write_changes_nothing(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    setup: Setup,
+    entity_id: Find,
+) -> None:
+    """The old values stay, also after the next update and in the next write.
+
+    Home Assistant catches the error of the file, so nobody would notice it.
+    """
+    entry = await setup({"iv_01": {**TIMES, "saved_position_1": 40}})
+    coordinator = entry.runtime_data
+    position = entity_id("number", "iv_01_position_1")
+    time = entity_id("number", "iv_01_opening_time")
+    clear = f"{DOMAIN}.clear_saved_position"
+
+    def check() -> None:
+        assert state_of(hass, position).state == "40"
+        assert state_of(hass, time).state == "20.0"
+        go = entity_id("button", "iv_01_go_position_1")
+        assert state_of(hass, go).attributes["position"] == 40
+
+    with patch(f"{STORE}._async_write_data", side_effect=WriteError("disk full")):
+        for service, entity, data in (
+            ("number.set_value", position, {"value": 70}),
+            ("number.set_value", time, {"value": 0}),
+            (clear, position, {}),
+        ):
+            with pytest.raises(HomeAssistantError) as error:
+                await call(hass, service, entity, **data)
+            assert error.value.translation_key == "storage_failed"
+            check()
+            await refresh(hass, entry)
+            coordinator.async_update_listeners()
+            check()
+    # The next value is written without the ones that failed
+    await call(
+        hass, "number.set_value", entity_id("number", "iv_01_position_2"), value=5
+    )
+    check()
+    saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["iv_01"]
+    assert (saved["saved_position_1"], saved["saved_position_2"]) == (40, 5)
+    assert saved["opening"] == 20.0
+
+
+async def test_update_during_a_write(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """An update that arrives meanwhile does not show the new value too early."""
+    entry = await setup({"iv_01": TIMES})
+    coordinator = entry.runtime_data
+    number = entity_id("number", "iv_01_position_1")
+
+    async def fail(_data: Any) -> None:
+        coordinator.async_store_travel("iv_01", position=70.0)
+        coordinator.async_update_listeners()
+        assert state_of(hass, number).state == "unknown"
+        raise OSError
+
+    with (
+        patch.object(coordinator._store, "async_save", side_effect=fail),
+        pytest.raises(HomeAssistantError),
+    ):
+        await coordinator.async_save_position("iv_01", 1, 40)
+    assert coordinator.saved_position("iv_01", 1) is None
+    # But what the movement has changed is kept, and still waits for a write
+    assert coordinator._travel["iv_01"]["position"] == 70.0
+    assert coordinator._travel_changed
+
+
+async def test_cancelled_write_is_repeated(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup: Setup
+) -> None:
+    """The file may have the new value then, so it has to be written again."""
+    entry = await setup({"iv_01": {**TIMES, "saved_position_1": 40}})
+    coordinator = entry.runtime_data
+    write = coordinator._store.async_save
+
+    async def cancel(data: Any) -> None:
+        await write(data)
+        raise asyncio.CancelledError
+
+    with (
+        patch.object(coordinator._store, "async_save", side_effect=cancel),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator.async_save_position("iv_01", 1, 70)
+    assert coordinator.saved_position("iv_01", 1) == 40
+    await coordinator.async_save_now()
+    saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["iv_01"]
+    assert saved["saved_position_1"] == 40
+
+
+async def test_motor_position_that_cannot_be_written(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The motor has replaced its position anyway, so the old one would be wrong."""
+    enable_motor_positions(hass, BLIND)
+    entry = await setup({BLIND: {"motor_position_1": 0}})
+    save = entity_id("button", f"{BLIND}_save_position_1")
+    with patch(f"{STORE}._async_write_data", side_effect=WriteError("disk full")):
+        await call(hass, "button.press", save)
+    assert gateway.commands == [("07", "saveP1", None)]
+    assert state_of(hass, entity_id("sensor", f"{BLIND}_position_1")).state == "70"
+    assert entry.runtime_data._travel_changed
+
+
+@pytest.mark.parametrize("name", ["go", "save"])
+async def test_cover_that_is_disabled_later(
+    hass: HomeAssistant, setup: Setup, entity_id: Find, name: str
+) -> None:
+    """The buttons notice it at once, without an update or a reload."""
+    entry = await setup({"iv_01": {**TIMES, "saved_position_1": 40}})
+    button = entity_id("button", f"iv_01_{name}_position_1")
+    start = entity_id("button", "iv_01_learn_start")
+    assert state_of(hass, button).state == "unknown"
+    with patch.object(entry.runtime_data, "_async_update_data") as update:
+        er.async_get(hass).async_update_entity(
+            entity_id("cover", "iv_01"), disabled_by=er.RegistryEntryDisabler.USER
+        )
+        await hass.async_block_till_done()
+    update.assert_not_called()
+    assert entry.runtime_data.motors.keys().isdisjoint({"iv_01"})
+    assert state_of(hass, button).state == "unavailable"
+    assert state_of(hass, start).state == "unavailable"
+
+
+async def test_commeo_does_not_save_before_a_waiting_movement(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The motor would start first, and then save a place on its way."""
+    enable_motor_positions(hass, BLIND)
+    entry = await setup()
+    coordinator = entry.runtime_data
+    gateway.reject_next = 1
+    with patch(f"{COORDINATOR}.REPEAT_DELAY", 0.3):
+        move = hass.async_create_task(
+            call(hass, "cover.close_cover", entity_id("cover", BLIND))
+        )
+        await asyncio.sleep(0.1)
+        assert coordinator.has_open_movement(BLIND)
+        with pytest.raises(ServiceValidationError) as error:
+            await call(
+                hass, "button.press", entity_id("button", f"{BLIND}_save_position_1")
+            )
+        await move
+    assert error.value.translation_key == "cover_moving"
+    assert gateway.commands == [("07", "moveDown", None)]
+    assert not coordinator.has_open_movement(BLIND)

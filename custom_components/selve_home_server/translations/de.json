@@ -286,6 +286,9 @@
     "position_unknown": {
       "message": "Die Position ist noch nicht bekannt. Fahre den Rollladen einmal ganz auf oder ganz zu."
     },
+    "storage_failed": {
+      "message": "Der Wert konnte nicht gespeichert werden, deshalb bleibt der alte. Details stehen im Protokoll."
+    },
     "travel_time_too_short": {
       "message": "Die Laufzeit muss mindestens {minimum} Sekunden betragen. Mit 0 schaltest du die Berechnung ab."
     },
@@ -294,6 +297,18 @@
     },
     "wrong_device": {
       "message": "Unter der gespeicherten Adresse antwortet ein anderer Home Server."
+    }
+  },
+  "issues": {
+    "hidden_travel_times": {
+      "title": "Laufzeiten von commeo-Rollläden sind ausgeblendet",
+      "description": "Für diese commeo-Rollläden von {server} sind Laufzeiten gespeichert, aber **Position berechnen** ist ausgeschaltet:\n\n{covers}\n\nSeit Version 1.6.0 haben commeo-Rollläden ihre Laufzeiten, die Lernfahrt und die Positionen 1 und 2 von Home Assistant nur, wenn diese Option eingeschaltet ist. Vorher gab es sie auch ohne die Option, wenn der Home Server keine Position gemeldet hat.\n\nFehlt die Position dieser Rollläden, ist sie falsch oder möchtest du die Laufzeiten ändern, öffne unter **Einstellungen > Geräte & Dienste > SELVE Home Server 2** die Optionen und schalte **Position berechnen** ein. Die Option gilt für alle commeo-Rollläden. Die gespeicherten Werte sind noch da.\n\nMeldet der Home Server die richtigen Positionen, kannst du diese Meldung ignorieren."
+    }
+  },
+  "services": {
+    "clear_saved_position": {
+      "name": "Gespeicherte Position löschen",
+      "description": "Vergisst Position 1 oder 2 eines Rollladens, die Home Assistant gespeichert hat. Wähle als Ziel die Entität Position 1 oder Position 2, nicht das ganze Gerät. Der Rollladen fährt dabei nicht. Positionen, die ein Motor selbst gespeichert hat, bleiben erhalten."
     }
   }
 }

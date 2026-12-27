@@ -347,3 +347,37 @@ async def test_sensor_value_that_appears_later(
     state = hass.states.get(entity_id("sensor", "cm_00d88019_temperature"))
     assert state is not None
     assert float(state.state) == 21.5
+
+
+async def test_diagnostics_show_where_positions_come_from(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """The file tells reported, calculated and unknown positions apart."""
+    for sid in ("03", "07"):
+        del gateway.devices[sid]["states"]["position"]
+    times = {"opening": 20.0, "closing": 20.0, "position": 40}
+    entry = await setup({"iv_01": times, "cm_0000006e": times})
+
+    async def sources() -> dict[str, tuple[str | None, bool]]:
+        result = await async_get_config_entry_diagnostics(hass, entry)
+        sids = {
+            item["adr"]: item["sid"] for item in result["raw_states"] if "sid" in item
+        }
+        return {
+            sids[key.rpartition("_")[2]]: (
+                device["position_source"],
+                device["manages_positions"],
+            )
+            for key, device in result["recognized"].items()
+        }
+
+    found = await sources()
+    assert found["01"] == ("reported", False)
+    # Saved times of a commeo cover still count if it reports no position
+    assert found["03"] == ("estimated", False)
+    assert found["07"] == ("unknown", False)
+    assert found["04"] == ("estimated", True)
+    # Neither a plug nor a group has a position of its own
+    assert found["02"] == found["10"] == (None, False)
+    entry.runtime_data.async_forget_position("iv_01")
+    assert (await sources())["04"] == ("unknown", True)

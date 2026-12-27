@@ -25,7 +25,9 @@ from .coordinator import Motor, SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
 from .models import DeviceKind, SelveDevice
 
-PARALLEL_UPDATES = 1
+# The client sends one command at a time. With a limit here, a press would wait for the
+# buttons of all other covers, and could not replace an older command.
+PARALLEL_UPDATES = 0
 
 # The constant in homeassistant.components.cover is deprecated
 ATTR_POSITION = "position"
@@ -207,7 +209,12 @@ class SelveButton(SelveEntity, ButtonEntity):
     def _check_standstill(self, slot: int) -> None:
         """Raise an error while the cover moves, because its position is outdated."""
         motor = self.coordinator.motors.get(self.device_key)
-        if self.device.run_state or (motor is not None and motor.is_moving):
+        if (
+            self.device.run_state
+            or (motor is not None and motor.is_moving)
+            # The motor could start right before it saves its position
+            or self.coordinator.has_open_movement(self.device_key)
+        ):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="cover_moving",

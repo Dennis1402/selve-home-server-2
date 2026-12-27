@@ -14,11 +14,12 @@ from custom_components.selve_home_server.api import (
     PriorityLock,
     SelveResponseError,
 )
+from custom_components.selve_home_server.models import DeviceFlags
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from tests.gateway import Gateway
+from tests.gateway import Gateway, motor
 
-from .common import Find, Setup, call, position_of, state_of
+from .common import Find, Setup, call, position_of, refresh, state_of
 
 COORDINATOR = "custom_components.selve_home_server.coordinator"
 LEFT = "cm_0000006d"
@@ -897,3 +898,164 @@ async def test_late_stop(  # noqa: PLR0917
     assert gateway.commands[-1] == ("04", "stop", None)
     tolerance = 0 if position in (0, 100) else 10
     assert position_of(hass, cover) == pytest.approx(position, abs=tolerance)
+
+
+async def test_quick_switches_one_at_a_time(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Many commands at once reach the server one after another, and in order."""
+    entry = await setup()
+    keys = ("cm_007fe604", "cm_00000071", "cm_0000006d_automatic")
+    plugs = [entity_id("switch", key) for key in keys]
+    gateway.commands.clear()
+    gateway.most_at_once = 0
+    busy = await keep_busy(hass, gateway, entry)
+    tasks = [
+        await start(hass, f"switch.turn_{state}", plug)
+        for plug, state in zip(plugs, ("on", "off", "off"), strict=True)
+    ]
+    await asyncio.gather(busy, *tasks)
+    assert gateway.commands == [
+        ("02", "on", None),
+        ("08", "off", None),
+        ("01", "manu", None),
+    ]
+    assert gateway.most_at_once == 1
+
+
+async def test_only_the_last_of_quick_switches_counts(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Those that are replaced fail, and the state is that of the last one."""
+    entry = await setup()
+    plug = entity_id("switch", "cm_007fe604")
+    busy = await keep_busy(hass, gateway, entry)
+    tasks = [
+        await start(hass, f"switch.turn_{state}", plug)
+        for state in ("on", "off", "on", "off", "on")
+    ]
+    results = await asyncio.gather(busy, *tasks, return_exceptions=True)
+    assert isinstance(results[2], HomeAssistantError)
+    assert isinstance(results[4], HomeAssistantError)
+    assert results[5] is None
+    assert {command for command in gateway.commands} == {("02", "on", None)}
+    assert state_of(hass, plug).state == "on"
+    gateway.delay = 0
+    await refresh(hass, entry)
+    assert state_of(hass, plug).state == "on"
+
+
+async def slow_update(
+    hass: HomeAssistant, gateway: Gateway, entry: Any
+) -> asyncio.Task[None]:
+    """Start an update that has its states, but still asks for the names of devices."""
+    for number in range(2):
+        sid, address = f"2{number}", f"0000009{number}"
+        gateway.devices[sid] = motor(sid, address, "5", "0")
+    before = gateway.count("GetConfig")
+    gateway.delay = 0.1
+    task = hass.async_create_task(entry.runtime_data.async_refresh())
+    # The states take 0.1 seconds, and then each of the two names
+    await asyncio.sleep(0.15)
+    assert gateway.count("GetConfig") == before + 1
+    return task
+
+
+async def test_command_during_an_update(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The states of the update are older than the command, and do not undo it."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    plug = entity_id("switch", "cm_007fe604")
+    cover = entity_id("cover", LEFT)
+    with patch.object(coordinator, "async_request_refresh"):
+        update = await slow_update(hass, gateway, entry)
+        await asyncio.gather(
+            call(hass, "switch.turn_on", plug), call(hass, "cover.close_cover", cover)
+        )
+        assert not update.done()
+        await update
+    assert state_of(hass, plug).state == "on"
+    assert state_of(hass, cover).state == "closing"
+    # The next update knows better, also if somebody else has switched it off
+    gateway.delay = 0
+    gateway.devices["02"]["states"]["state"] = "1"
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert state_of(hass, plug).state == "off"
+    assert state_of(hass, cover).state == "closed"
+    assert coordinator._expectations == []
+
+
+async def test_several_commands_during_an_update(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The last command counts."""
+    entry = await setup()
+    plug = entity_id("switch", "cm_007fe604")
+    device = entry.runtime_data.data.devices["cm_007fe604"]
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        update = await slow_update(hass, gateway, entry)
+        for command, is_on in (("on", True), ("off", False), ("on", True)):
+            await entry.runtime_data.async_send_command(device, command, is_on=is_on)
+            assert state_of(hass, plug).state == command
+        await update
+    assert state_of(hass, plug).state == "on"
+
+
+async def test_failed_command_during_an_update(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """It has changed nothing, so the states of the update are right."""
+    entry = await setup()
+    plug = entity_id("switch", "cm_007fe604")
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        update = await slow_update(hass, gateway, entry)
+        gateway.reject_next = 1
+        gateway.reject_code = "000001"
+        with pytest.raises(HomeAssistantError):
+            await call(hass, "switch.turn_on", plug)
+        await update
+    assert state_of(hass, plug).state == "off"
+    assert entry.runtime_data._expectations == []
+
+
+async def test_automatic_mode_keeps_newer_flags(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A message that arrives while the command waits does not disappear again."""
+    entry = await setup()
+    coordinator = entry.runtime_data
+    automatic = entity_id("switch", f"{LEFT}_automatic")
+    obstacle = entity_id("binary_sensor", f"{LEFT}_obstacle")
+    assert state_of(hass, obstacle).state == "off"
+    flags = gateway.devices["01"]["states"]["flags"]
+    bit = DeviceFlags.OBSTACLE
+    gateway.devices["01"]["states"]["flags"] = f"{int(flags, 16) | bit:04X}"
+    gateway.delay = 0.1
+    with patch.object(coordinator, "async_request_refresh"):
+        update = hass.async_create_task(coordinator.async_refresh())
+        await asyncio.sleep(0.02)
+        await call(hass, "switch.turn_off", automatic)
+        await update
+    assert state_of(hass, automatic).state == "off"
+    assert state_of(hass, obstacle).state == "on"
+
+
+async def test_buttons_do_not_wait_for_each_other(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A rejected press holds up no other cover, and a newer one replaces it."""
+    await setup()
+    first, second = (entity_id("button", f"{LEFT}_go_position_{n}") for n in (1, 2))
+    other = entity_id("button", "cm_0000006e_go_position_1")
+    gateway.reject_next = 1
+    with patch(f"{COORDINATOR}.REPEAT_DELAY", 0.3):
+        rejected = await start(hass, "button.press", first)
+        await asyncio.sleep(0.1)
+        await call(hass, "button.press", other)
+        await call(hass, "button.press", second)
+        with pytest.raises(HomeAssistantError, match="replaced"):
+            await rejected
+    assert gateway.commands == [("03", "movetoP1", None), ("01", "movetoP2", None)]

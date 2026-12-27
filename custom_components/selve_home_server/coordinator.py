@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator, Mapping
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -16,7 +17,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, update_coordinator
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -75,10 +76,10 @@ from .models import (
 )
 from .travel import TravelEstimator, TravelTimes, clean_storage
 
-try:
-    from homeassistant.helpers.update_coordinator import UpdateFailedUnreachable
-except ImportError:  # Home Assistant before 2026.12
-    UpdateFailedUnreachable = UpdateFailed  # type: ignore[assignment, misc]
+# It does not exist before Home Assistant 2026.12
+UpdateFailedUnreachable: type[UpdateFailed] = getattr(
+    update_coordinator, "UpdateFailedUnreachable", UpdateFailed
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -155,9 +156,41 @@ class Motor(Protocol):
         """Save the time, because the motor has reached its end."""
 
 
-def travel_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+class TravelStore(Store[dict[str, Any]]):
+    """The storage for travel times and positions, which knows if a write failed.
+
+    Home Assistant only logs most of these errors. But the user has to learn that a
+    value was not saved.
+    """
+
+    failure: HomeAssistantError | None = None
+
+    async def _async_write_data(self, *args: Any, **kwargs: Any) -> None:
+        self.failure = None
+        try:
+            await super()._async_write_data(*args, **kwargs)
+        except HomeAssistantError as err:
+            self.failure = err
+            raise
+
+
+def travel_store(hass: HomeAssistant, entry_id: str) -> TravelStore:
     """Return the storage for travel times and estimated positions."""
-    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}")
+    return TravelStore(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}")
+
+
+def _with_expected(device: SelveDevice, expected: Mapping[str, Any]) -> SelveDevice:
+    """Return a device as it should be after a command.
+
+    A function gets the device, for a value that depends on the current state.
+    """
+    return replace(
+        device,
+        **{
+            name: value(device) if callable(value) else value
+            for name, value in expected.items()
+        },
+    )
 
 
 class SelveCoordinator(DataUpdateCoordinator[SelveData]):
@@ -206,12 +239,21 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # With the command and its value
         self._latest_replacing: dict[str, tuple[int, str, int | None]] = {}
         self._latest_sent: dict[str, int] = {}
+        # How many movements of a motor still wait or are on their way
+        self._open_movements: Counter[str] = Counter()
+        # What commands have changed, as long as an update may not know it yet
+        self._expectations: list[tuple[int, str, Mapping[str, Any]]] = []
+        # The number at which the last states were requested
+        self._states_requested = 0
         # The ID and the time of each planned stop
         self._planned_stops: dict[str, tuple[int, float]] = {}
         self._stop_is_over = asyncio.Event()
         self._info: GatewayInfo | None = None
         self._info_expires = 0.0
         self._store = travel_store(hass, entry.entry_id)
+        # One write at a time, so that none of them misses what another one saves
+        self._store_lock = asyncio.Lock()
+        # Always replaced and never changed, because another thread may write it
         self._travel: dict[str, dict[str, float | None]] = {}
         # Counts the changes, to notice one that arrives during a write
         self._travel_revision = 0
@@ -271,7 +313,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._failures = 0
         self._gap_started = None
         await self._async_load_details(give_up)
-        devices = self._keep_positions(self._parse())
+        devices = self._keep_positions(self._apply_expectations(self._parse()))
         self._async_sync_group_names(devices)
         moving = any(device.run_state for device in devices.values())
         fast = BUSY_SCAN_INTERVAL if self.is_busy else FAST_SCAN_INTERVAL
@@ -347,6 +389,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             """Start to count only now, because commands go first."""
             nonlocal sent
             sent = monotonic()
+            self._states_requested = next(self._numbers)
 
         try:
             states = await self.client.async_get_states(on_send)
@@ -376,6 +419,25 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         _LOGGER.debug("The last state stays, because an update failed: %s", err)
         self.update_interval = min(GAP_SCAN_INTERVAL, self._scan_interval)
         return True
+
+    def _apply_expectations(
+        self, devices: dict[str, SelveDevice]
+    ) -> dict[str, SelveDevice]:
+        """Add what was sent after the states were requested.
+
+        An update goes on after that, for example with the names of new devices. In
+        the meantime, a command can get its turn. Then the states are older than it.
+        """
+        self._expectations = [
+            expectation
+            for expectation in self._expectations
+            if expectation[0] > self._states_requested
+        ]
+        changed = dict(devices)
+        for _, key, expected in self._expectations:
+            if key in changed:
+                changed[key] = _with_expected(changed[key], expected)
+        return changed
 
     def _keep_positions(
         self, devices: dict[str, SelveDevice]
@@ -625,6 +687,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         Return how many seconds the server took to answer.
 
+        ``expected`` is what the command changes. A value can be a function of the
+        device, because an update may arrive before it is the turn of the command.
+
         A cancelled command, e.g. during a reload, does not start a new request. A
         planned stop, which has a ``plan_id``, belongs to an older movement. So it does
         not replace what the user wants in the meantime, and it is dropped once a newer
@@ -672,7 +737,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     lambda: self._latest_sent.get(device.key, 0) > plan_id,
                 )
             else:
-                answer_time = await self._async_send_or_repeat(device, command, value)
+                with self._open_movement(device, command):
+                    answer_time = await self._async_send_or_repeat(
+                        device, command, value
+                    )
         except SelveAuthError as err:
             self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
@@ -704,13 +772,33 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 devices = self.data.devices
                 members = self.members_of(device) if device.is_group else []
                 changed = {
-                    target.key: replace(devices[target.key], **expected)
+                    target.key: _with_expected(devices[target.key], expected)
                     for target in (device, *members)
                     if target.key in devices
                 }
+                number = next(self._numbers)
+                self._expectations += [(number, key, expected) for key in changed]
                 self.data = replace(self.data, devices={**devices, **changed})
                 self.async_update_listeners()
         return answer_time
+
+    @contextlib.contextmanager
+    def _open_movement(self, device: SelveDevice, command: str) -> Iterator[None]:
+        """Note that a command for a movement is not answered yet."""
+        if command not in REPLACEABLE:
+            yield
+            return
+        members = self.members_of(device) if device.is_group else []
+        keys = [target.key for target in (device, *members)]
+        self._open_movements.update(keys)
+        try:
+            yield
+        finally:
+            self._open_movements.subtract(keys)
+
+    def has_open_movement(self, key: str) -> bool:
+        """Return True while a movement of a motor waits or is on its way."""
+        return self._open_movements[key] > 0
 
     async def _async_send_or_repeat(
         self, device: SelveDevice, command: str, value: int | None
@@ -820,21 +908,30 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def async_register_motor(self, key: str, motor: Motor) -> CALLBACK_TYPE:
         """Make a motor known, and return a function to remove it.
 
-        Its buttons depend on it, and may have been added before it. So they are told
-        as soon as the cover is completely added.
+        Its buttons and groups depend on it, and may have been added before it. So
+        they are told as soon as the cover is completely added or removed. A cover that
+        the user disables is removed without a reload.
         """
         self.motors[key] = motor
-        if self._motors_notice is None:
-            self._motors_notice = self.hass.loop.call_soon(self._async_motors_added)
+        self._async_notice_motors()
 
         @callback
         def remove() -> None:
-            self.motors.pop(key, None)
+            # Not a newer cover, if the device was deleted and taught in again
+            if self.motors.get(key) is motor:
+                del self.motors[key]
+                self._async_notice_motors()
 
         return remove
 
     @callback
-    def _async_motors_added(self) -> None:
+    def _async_notice_motors(self) -> None:
+        """Tell the other entities soon, and only once for several covers."""
+        if self._motors_notice is None:
+            self._motors_notice = self.hass.loop.call_soon(self._async_motors_changed)
+
+    @callback
+    def _async_motors_changed(self) -> None:
         self._motors_notice = None
         self.async_update_listeners()
 
@@ -856,7 +953,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def async_discard_estimate(self, key: str) -> None:
         """Drop a saved estimate that cannot be continued without travel times."""
         if (entry := self._travel.get(key)) is not None:
-            entry.pop("position", None)
+            rest = {name: value for name, value in entry.items() if name != "position"}
+            self._travel = {**self._travel, key: rest}
             self._async_save_later()
 
     @callback
@@ -871,13 +969,41 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     @callback
     def async_store_travel(self, key: str, **values: float | None) -> None:
         """Save an estimated position, or travel times, within a few seconds."""
-        self._travel[key] = {**self._travel.get(key, {}), **values}
+        self._travel = self._travel_with(key, values)
         self._async_save_later()
 
+    def _travel_with(
+        self, key: str, values: Mapping[str, float | None]
+    ) -> dict[str, dict[str, float | None]]:
+        """Return everything that is saved, with new values for a cover."""
+        return {**self._travel, key: {**self._travel.get(key, {}), **values}}
+
     async def async_store_now(self, key: str, **values: float | None) -> None:
-        """Write what the user has set, and show it only afterwards."""
-        self.async_store_travel(key, **values)
-        await self.async_save_now()
+        """Write what the user has set, and use it only afterwards.
+
+        If this fails, the old values stay, also for the next update.
+        """
+        async with self._store_lock:
+            revision = self._travel_revision
+            is_written = False
+            try:
+                await self._async_write(self._travel_with(key, values))
+                is_written = True
+            except (OSError, HomeAssistantError) as err:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="storage_failed"
+                ) from err
+            finally:
+                if not is_written:
+                    # The attempt has used up what was waiting. And if it was only
+                    # cancelled, the file may have the new values.
+                    self._async_save_later()
+            # Not the copy, because a movement may have changed something meanwhile
+            self._travel = self._travel_with(key, values)
+            if self._travel_revision == revision:
+                self._saved_revision = revision
+            else:
+                self._async_save_later()
         self.async_update_listeners()
 
     @property
@@ -891,10 +1017,21 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     async def async_save_now(self) -> None:
         """Write what is still waiting, because a reload reads it right away."""
-        if self._travel_changed:
+        async with self._store_lock:
+            if not self._travel_changed:
+                return
             revision = self._travel_revision
-            await self._store.async_save(self._travel)
-            self._saved_revision = revision
+            # Home Assistant has logged the error, and the values are still waiting
+            with contextlib.suppress(HomeAssistantError):
+                await self._async_write(self._travel)
+                self._saved_revision = revision
+
+    async def _async_write(self, data: dict[str, dict[str, float | None]]) -> None:
+        """Write the storage, and raise an error if this fails."""
+        self._store.failure = None
+        await self._store.async_save(data)
+        if self._store.failure is not None:
+            raise self._store.failure
 
     def convert_position(self, position: int, is_awning: bool) -> int:
         """Convert a position between SELVE and Home Assistant, in both ways."""
@@ -938,14 +1075,22 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Save a position in Home Assistant, as Home Assistant counts it."""
         await self.async_store_now(key, **{f"saved_position_{slot}": position})
 
+    async def async_clear_position(self, key: str, slot: int) -> None:
+        """Forget a position that is saved in Home Assistant."""
+        await self.async_store_now(key, **{f"saved_position_{slot}": None})
+
     async def async_note_motor_position(
         self, key: str, slot: int, position: int | None
     ) -> None:
         """Remember what a motor has saved itself, as SELVE counts it.
 
-        None means that it has saved something, but nobody knows where that is.
+        None means that it has saved something, but nobody knows where that is. The
+        motor has already replaced its old position. So the new one counts even if it
+        cannot be written.
         """
-        await self.async_store_now(key, **{f"motor_position_{slot}": position})
+        self.async_store_travel(key, **{f"motor_position_{slot}": position})
+        self.async_update_listeners()
+        await self.async_save_now()
 
     def needs_travel_times(self, device: SelveDevice) -> bool:
         """Return True for covers that do not report their position.
@@ -967,3 +1112,28 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         return (
             self.needs_travel_times(device) and self.travel_times(device.key).configured
         )
+
+    def hidden_travel_times(self) -> list[SelveDevice]:
+        """Return the commeo covers with travel times that nobody can see or change.
+
+        Up to version 1.5.5, a cover that reported no position had these entities
+        without the option.
+        """
+        return [
+            device
+            for device in self.data.devices.values()
+            if device.kind is DeviceKind.COVER
+            and device.has_feedback
+            and not device.is_group
+            and not self.needs_travel_times(device)
+            and self.travel_times(device.key) != TravelTimes()
+        ]
+
+    def position_source(self, device: SelveDevice) -> str | None:
+        """Return where the position of a cover comes from, for the diagnostics."""
+        if device.kind is not DeviceKind.COVER or device.is_group:
+            return None
+        if device.position is not None:
+            return "reported"
+        is_known = self.estimator(device.key).position(monotonic()) is not None
+        return "estimated" if is_known else "unknown"

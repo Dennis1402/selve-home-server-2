@@ -74,7 +74,7 @@ Stop, or any other command, ends the learning run without saving. A fully automa
 
 If the position is wrong, open or close the cover completely once.
 
-If the server reports no usable position for commeo either, turn on **Estimate positions** in the options.
+If the server reports no usable position for commeo either, turn on **Estimate positions** in the options. If travel times are already saved for a commeo cover but the option is off, a message under **Settings > Repairs** tells you.
 
 With iveo, the Home Server does not notice when a hand-held transmitter is used. The calculated position is right again after the next full run.
 
@@ -86,11 +86,11 @@ Once the travel times are known, Home Assistant remembers two positions of its o
 2. Press **Save as position 1** on the device page.
 3. From now on, **Go to position 1** moves it there.
 
-Under **Configuration**, **Position 1** shows where the button goes. You can also enter or change the value there without moving the cover. As long as nothing is saved, **Go to position 1** is unavailable.
+Under **Configuration**, **Position 1** shows where the button goes. You can also enter or change the value there without moving the cover. To delete it again, use the action **Clear saved position** (`selve_home_server.clear_saved_position`) under **Developer tools > Actions** or in an automation, and choose the entity **Position 1** or **Position 2** as its target. As long as nothing is saved, **Go to position 1** is unavailable.
 
 These positions only exist in Home Assistant, not for hand-held transmitters. Without travel times, the buttons use the intermediate and ventilation positions in the motor instead, both to save and to go there. iveo does not report where the cover stops.
 
-commeo motors save the positions themselves, and hand-held transmitters use them too. The Home Server does not tell if or where one is saved, so the buttons always stay available there. The sensors **Position 1** and **Position 2** show what was last saved with Home Assistant, or else "Unknown". To use this, enable the entity **Save as position 1**. If you save another position with a hand-held transmitter afterwards, Home Assistant does not notice. With **Estimate positions** and travel times, a commeo cover works like an iveo cover here.
+commeo motors save the positions themselves, and hand-held transmitters use them too. The Home Server does not tell if or where one is saved, so the buttons always stay available there. The sensors **Position 1** and **Position 2** show what was last saved with Home Assistant, or else "Unknown". These sensors and the buttons **Save as position 1** and **Save as position 2** are disabled at first. To use them, enable both on the device page. If you save another position with a hand-held transmitter afterwards, Home Assistant does not notice. With **Estimate positions** and travel times, a commeo cover works like an iveo cover here.
 
 If the position is reported or calculated, saving only works while the cover stands still and its position is known. Otherwise, an error message appears, and the old position stays.
 

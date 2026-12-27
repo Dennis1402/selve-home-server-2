@@ -6,14 +6,31 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+    service,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .api import SelveClient, SelveHostError
-from .const import CONF_IMPORT_GROUPS, DOMAIN, MANUFACTURER, MODEL
+from .const import (
+    CONF_IMPORT_GROUPS,
+    DOMAIN,
+    ISSUE_HIDDEN_TRAVEL_TIMES,
+    MANUFACTURER,
+    MODEL,
+    SERVICE_CLEAR_SAVED_POSITION,
+)
 from .coordinator import SelveConfigEntry, SelveCoordinator, travel_store
-from .models import DeviceKind, SelveSystem
+from .models import DeviceKind, SelveDevice, SelveSystem
 from .push import async_listen_for_changes
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+DOCUMENTATION = "https://github.com/Dennis1402/selve-home-server-2"
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
@@ -39,6 +56,21 @@ MOTOR_ENTITIES = (
     (Platform.SENSOR, "position_1"),
     (Platform.SENSOR, "position_2"),
 )
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the actions, which exist even if no entry is loaded."""
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_CLEAR_SAVED_POSITION,
+        entity_domain=Platform.NUMBER,
+        # Not the travel times, which are the other numbers
+        entity_device_classes=(None,),
+        schema=None,
+        func="async_clear_saved_position",
+    )
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bool:
@@ -77,7 +109,59 @@ async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> boo
 
     entry.async_on_unload(await async_listen_for_changes(hass, coordinator))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Only now, because a new device gets its name together with its entities
+    _async_watch_travel_times(hass, entry)
     return True
+
+
+def _issue_id(entry: SelveConfigEntry) -> str:
+    return f"{ISSUE_HIDDEN_TRAVEL_TIMES}_{entry.entry_id}"
+
+
+@callback
+def _async_watch_travel_times(hass: HomeAssistant, entry: SelveConfigEntry) -> None:
+    """Tell the user about travel times whose entities only come with the option.
+
+    The message stays during a reload. Otherwise, it would come back each time after
+    the user has ignored it.
+    """
+    coordinator = entry.runtime_data
+    devices = dr.async_get(hass)
+    shown: list[str] | None = None
+
+    def name_of(device: SelveDevice) -> str:
+        found = devices.async_get_device_by_identifier(
+            (DOMAIN, f"{entry.unique_id}_{device.key}"), entry.entry_id
+        )
+        name = found and (found.name_by_user or found.name)
+        return name or device.name or device.sid
+
+    @callback
+    def update() -> None:
+        nonlocal shown
+        names = sorted(name_of(device) for device in coordinator.hidden_travel_times())
+        if names == shown:
+            return
+        shown = names
+        if not names:
+            ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
+            return
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            _issue_id(entry),
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_HIDDEN_TRAVEL_TIMES,
+            translation_placeholders={
+                "covers": "\n".join(f"- {name}" for name in names),
+                "server": entry.title,
+            },
+            learn_more_url=f"{DOCUMENTATION}#covers-without-position",
+        )
+
+    update()
+    entry.async_on_unload(coordinator.async_add_listener(update))
 
 
 @callback
@@ -138,6 +222,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bo
 
 async def async_remove_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> None:
     """Delete the stored travel times when the integration is removed."""
+    ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
     await travel_store(hass, entry.entry_id).async_remove()
 
 

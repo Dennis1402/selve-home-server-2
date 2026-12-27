@@ -114,3 +114,7 @@ class SelveSavedPosition(SelveEntity, NumberEntity):
         await self.coordinator.async_save_position(
             self.device_key, self._slot, round(value)
         )
+
+    async def async_clear_saved_position(self) -> None:
+        """Forget the position. 0 would not do, because it is a position as well."""
+        await self.coordinator.async_clear_position(self.device_key, self._slot)

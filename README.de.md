@@ -74,7 +74,7 @@ Stopp oder jeder andere Fahrbefehl bricht die Lernfahrt ab, ohne etwas zu speich
 
 Stimmt die Position nicht, fahre den Rollladen einmal ganz auf oder zu.
 
-Meldet der Server auch bei commeo keine brauchbare Position, schalte in den Optionen **Position berechnen** ein.
+Meldet der Server auch bei commeo keine brauchbare Position, schalte in den Optionen **Position berechnen** ein. Sind für einen commeo-Rollladen schon Laufzeiten gespeichert und die Option ist aus, weist dich eine Meldung unter **Einstellungen > Reparaturen** darauf hin.
 
 Fahrten mit dem Handsender sieht der Home Server bei iveo nicht. Die berechnete Position stimmt dann erst nach der nächsten vollen Fahrt wieder.
 
@@ -86,11 +86,11 @@ Sobald die Laufzeiten bekannt sind, merkt sich Home Assistant bei iveo zwei eige
 2. Drücke auf der Geräteseite **Als Position 1 speichern**.
 3. **Position 1 anfahren** fährt ihn ab jetzt dorthin.
 
-Unter **Konfiguration** zeigt **Position 1**, wohin die Taste fährt. Dort kannst du den Wert auch direkt eintragen oder ändern, ohne den Rollladen zu bewegen. Solange nichts gespeichert ist, ist **Position 1 anfahren** nicht verfügbar.
+Unter **Konfiguration** zeigt **Position 1**, wohin die Taste fährt. Dort kannst du den Wert auch direkt eintragen oder ändern, ohne den Rollladen zu bewegen. Zum Löschen gibt es die Aktion **Gespeicherte Position löschen** (`selve_home_server.clear_saved_position`) unter **Entwicklerwerkzeuge > Aktionen** oder in einer Automation. Wähle als Ziel die Entität **Position 1** oder **Position 2**. Solange nichts gespeichert ist, ist **Position 1 anfahren** nicht verfügbar.
 
 Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ohne Laufzeiten nutzen die Tasten stattdessen die Zwischen- und Lüftungsposition im Motor, beim Speichern und beim Anfahren. Wo der Rollladen stehen bleibt, meldet iveo nicht.
 
-Bei commeo speichert der Motor die Positionen selbst, und sie gelten auch für Handsender. Ob und wo eine gespeichert ist, verrät der Home Server nicht. Deshalb bleiben die Tasten dort immer verfügbar. Die Sensoren **Position 1** und **Position 2** zeigen, was zuletzt über Home Assistant gespeichert wurde, sonst „Unbekannt“. Aktiviere dafür die Entität **Als Position 1 speichern**. Speicherst du danach mit dem Handsender eine andere Position, erfährt Home Assistant das nicht. Mit **Position berechnen** und Laufzeiten verhält sich ein commeo Rollladen hier wie einer von iveo.
+Bei commeo speichert der Motor die Positionen selbst, und sie gelten auch für Handsender. Ob und wo eine gespeichert ist, verrät der Home Server nicht. Deshalb bleiben die Tasten dort immer verfügbar. Die Sensoren **Position 1** und **Position 2** zeigen, was zuletzt über Home Assistant gespeichert wurde, sonst „Unbekannt“. Diese Sensoren und die Tasten **Als Position 1 speichern** und **Als Position 2 speichern** sind zunächst deaktiviert. Aktiviere bei Bedarf beides auf der Geräteseite. Speicherst du danach mit dem Handsender eine andere Position, erfährt Home Assistant das nicht. Mit **Position berechnen** und Laufzeiten verhält sich ein commeo Rollladen hier wie einer von iveo.
 
 Wird die Position gemeldet oder berechnet, geht das Speichern nur, wenn der Rollladen steht und seine Position bekannt ist. Sonst erscheint eine Fehlermeldung, und die alte Position bleibt.
 
