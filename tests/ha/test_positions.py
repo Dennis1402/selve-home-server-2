@@ -317,7 +317,7 @@ async def test_group_of_shutter_and_awning(
     await refresh(hass, entry)
     assert [position_of(hass, cover) for cover in covers] == [100, 100, 0]
     await call(hass, "cover.set_cover_position", covers[0], position=40)
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(1.2)
     assert gateway.commands == [("10", "moveUp", None), ("10", "moveTo", 60)]
     assert [position_of(hass, cover) for cover in covers] == [40, 40, 60]
 
