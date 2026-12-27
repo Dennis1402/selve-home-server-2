@@ -349,8 +349,9 @@ async def test_newer_command_wins(
     await asyncio.sleep(0.1)
     newer = entity_id("button", "cm_0000006d_go_position_1")
     await call(hass, "button.press", newer)
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError) as error:
         await old
+    assert error.value.translation_key == "command_superseded"
     assert gateway.commands == [("01", "movetoP1", None)]
 
 

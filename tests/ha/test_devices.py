@@ -328,6 +328,117 @@ async def test_iveo_type(
     assert registry.async_get_entity_id("switch", DOMAIN, f"{MAC}_iv_01") is None
 
 
+def iveo_plugs(gateway: Gateway) -> None:
+    """Add a group of two iveo plugs."""
+    plug = {"type": "IV", "config": "", "state": "open", "group": "11"}
+    gateway.devices["04"] = {**plug, "sid": "04", "adr": "01"}
+    gateway.devices["09"] = {**plug, "sid": "09", "adr": "02"}
+    gateway.devices["11"] = {
+        "type": "SGROUP",
+        "sid": "11",
+        "adr": "00000003",
+        "sys": "IV",
+        "deviceType": "01",
+        "name": base64.b64encode(b"Garten").decode(),
+    }
+
+
+async def test_group_of_iveo_plugs(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Group and members show the same, although nobody reports the state."""
+    iveo_plugs(gateway)
+    await setup(options={"iveo_switches": ["iv_01", "iv_02"]})
+    group = entity_id("switch", "group_iv_00000003")
+    plugs = [entity_id("switch", "iv_01"), entity_id("switch", "iv_02")]
+
+    def states() -> list[str]:
+        return [state_of(hass, entity).state for entity in (group, *plugs)]
+
+    assert states() == ["unknown"] * 3
+    await call(hass, "switch.turn_on", group)
+    assert states() == ["on"] * 3
+    await call(hass, "switch.turn_off", plugs[0])
+    assert states() == ["on", "off", "on"]
+    await call(hass, "switch.turn_off", plugs[1])
+    assert states() == ["off"] * 3
+    assert gateway.commands == [
+        ("11", "on", None),
+        ("04", "off", None),
+        ("09", "off", None),
+    ]
+
+
+async def test_iveo_plug_after_a_reload(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The last state of an iveo plug stays, because the server does not know it."""
+    entry = await setup(options={"iveo_switches": ["iv_01"]})
+    plug = entity_id("switch", "iv_01")
+    await call(hass, "switch.turn_on", plug)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert state_of(hass, plug).state == "on"
+
+
+async def change_options(
+    hass: HomeAssistant, entry: MockConfigEntry, options: dict[str, Any]
+) -> None:
+    """Change the options and reload."""
+    hass.config_entries.async_update_entry(entry, options=options)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+TRAVEL_ENTITIES = (
+    ("number", "opening_time"),
+    ("number", "closing_time"),
+    ("button", "learn_start"),
+    ("button", "learn_finish"),
+)
+
+
+async def test_travel_times_disappear_with_the_option(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Entities that nobody needs anymore do not stay behind as unavailable."""
+    times = {"opening": 20.0, "closing": 21.0, "position": 50}
+    entry = await setup({"cm_0000006d": times}, options={"ignore_position": True})
+    registry = er.async_get(hass)
+
+    def existing(device: str) -> list[str]:
+        return [
+            key
+            for platform, key in TRAVEL_ENTITIES
+            if registry.async_get_entity_id(platform, DOMAIN, f"{MAC}_{device}_{key}")
+        ]
+
+    assert len(existing("cm_0000006d")) == len(existing("iv_01")) == 4
+    await change_options(hass, entry, {})
+    assert existing("cm_0000006d") == []
+    assert len(existing("iv_01")) == 4
+    position = entity_id("button", "cm_0000006d_go_position_1")
+    assert state_of(hass, position).state != "unavailable"
+    # The times are back together with the option
+    await change_options(hass, entry, {"ignore_position": True})
+    number = entity_id("number", "cm_0000006d_opening_time")
+    assert state_of(hass, number).state == "20.0"
+
+
+async def test_groups_disappear_with_the_option(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """Groups that are not wanted anymore do not stay behind as unavailable."""
+    entry = await setup()
+    registry = dr.async_get(hass)
+    before = dr.async_entries_for_config_entry(registry, entry.entry_id)
+    assert "Alle Rollläden" in {device.name for device in before}
+    await change_options(hass, entry, {"import_groups": False})
+    after = dr.async_entries_for_config_entry(registry, entry.entry_id)
+    assert "Alle Rollläden" not in {device.name for device in after}
+    assert len(after) == len(before) - 1
+
+
 async def test_rejected_command(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:

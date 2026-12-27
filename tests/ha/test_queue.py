@@ -482,6 +482,21 @@ async def test_update_waits_for_a_planned_stop(
     assert position_of(hass, cover) == 40
 
 
+async def test_second_query_of_an_update_waits_as_well(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The stop comes closer while the server answers the first query."""
+    entry = await setup(travel(100, 4))
+    cover = entity_id("cover", IVEO)
+    gateway.requests.clear()
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    entry.runtime_data._info_expires = 0
+    gateway.delay = 0.7
+    await asyncio.wait_for(entry.runtime_data.async_refresh(), 6)
+    assert gateway.requests == ["command", "info", "command", "GetStates"]
+    assert position_of(hass, cover) == 40
+
+
 async def test_update_does_not_wait_for_a_distant_stop(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
