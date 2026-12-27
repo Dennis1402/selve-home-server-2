@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.5.3
+
+- The icon no longer has a chimney, and its signal symbol is dark gray.
+
 ## 1.5.2
 
 - New, livelier icon. Nothing else has changed.
