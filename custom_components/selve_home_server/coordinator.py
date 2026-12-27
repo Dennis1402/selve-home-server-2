@@ -185,6 +185,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # one is always newer
         self._numbers = count(1)
         self._latest_commands: dict[str, int] = {}
+        # Without those that have nothing to do with the movement
+        self._latest_movements: dict[str, int] = {}
         # With the command and its value
         self._latest_replacing: dict[str, tuple[int, str, int | None]] = {}
         self._latest_sent: dict[str, int] = {}
@@ -318,13 +320,17 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             sent = monotonic()
 
         try:
-            return await self.client.async_get_states(on_send)
+            states = await self.client.async_get_states(on_send)
         finally:
             now = monotonic()
             is_slow = sent is not None and now - sent > SLOW_ANSWER
             self._busy_until = (
                 now + BUSY_SCAN_INTERVAL.total_seconds() if is_slow else 0.0
             )
+        if not states and self.data is not None and self.data.devices:
+            # More likely that it has just started than that nothing is left
+            raise SelveResponseError("the device list is empty")
+        return states
 
     def _is_short_gap(self, err: SelveError) -> bool:
         """Return True as long as the last state may stay although an update failed."""
@@ -627,6 +633,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         targets = [device, *(self.members_of(device) if device.is_group else [])]
         keys = [target.key for target in targets]
         self._latest_commands.update(dict.fromkeys(keys, this_command))
+        latest = self._latest_commands
+        if command in REPLACEABLE:
+            latest = self._latest_movements
+            latest.update(dict.fromkeys(keys, this_command))
         if command in REPLACING:
             self._latest_replacing.update(
                 dict.fromkeys(keys, (this_command, command, value))
@@ -636,10 +646,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if command not in REPLACEABLE:
                 return False
             newer = [
-                latest[1:]
+                replacing[1:]
                 for key in keys
-                if (latest := self._latest_replacing.get(key)) is not None
-                and latest[0] > this_command
+                if (replacing := self._latest_replacing.get(key)) is not None
+                and replacing[0] > this_command
             ]
             if command != CMD_STOP and (CMD_STOP, None) in newer:
                 return True
@@ -672,7 +682,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if not device.has_feedback or command in NOT_REPEATABLE:
                 raise
             await asyncio.sleep(REPEAT_DELAY)
-            if any(self._latest_commands[key] != this_command for key in keys):
+            if any(latest[key] != this_command for key in keys):
                 # The repetition would undo a newer command
                 if is_superseded():
                     raise SelveSupersededError(
