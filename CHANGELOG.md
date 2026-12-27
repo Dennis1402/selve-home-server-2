@@ -10,6 +10,7 @@ The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list 
 - If you turn off **Estimate positions** or **Import groups**, the entities and groups that are no longer needed are now removed. Before, they stayed behind as unavailable.
 - A saved password can now be removed with **Reconfigure**.
 - If a commeo command is rejected and you send a newer one before it is repeated, the message now says that it was replaced.
+- The device page of the Home Server now shows a new name or firmware within five minutes, without a reload. The firmware of a commeo device is now also shown if it arrives late.
 - A commeo group of shutters and awnings now shows the right position and state if positions are calculated.
 
 ## 1.5.3

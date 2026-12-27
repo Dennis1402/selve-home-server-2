@@ -19,6 +19,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import UNDEFINED
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -383,6 +384,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     raise
             else:
                 self._check_identity(info)
+                if self._info is not None:
+                    # A new name or firmware is shown without a reload
+                    dr.async_get(self.hass).async_update_device(
+                        self.hub_id,
+                        name=info.name,
+                        sw_version=info.firmware or UNDEFINED,
+                    )
                 self._info = info
             self._info_expires = monotonic() + GATEWAY_INFO_INTERVAL
         return self._info
@@ -446,8 +454,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             self._attempts.pop(key, None)
             self._next_attempts.pop(key, None)
             # After the first update, the device may already exist without its name
-            if self.data is not None and details.name:
-                self._async_rename_device(key, details.name)
+            if self.data is not None:
+                self._async_update_device(key, details.name, details.firmware)
 
     def _delay_details(self, key: str) -> None:
         """Ask again with the next update, and after more failures less often."""
@@ -464,19 +472,25 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 continue
             # Before the first update, the devices get their names when they are added
             if self.data is not None and self._group_names.get(key) != device.name:
-                self._async_rename_device(key, device.name)
+                self._async_update_device(key, device.name)
             self._group_names[key] = device.name
 
     @callback
-    def _async_rename_device(self, key: str, name: str) -> None:
-        """Set a name that arrived or changed after the device was created."""
+    def _async_update_device(
+        self, key: str, name: str | None, firmware: str | None = None
+    ) -> None:
+        """Set what arrived or changed after the device was created."""
         registry = dr.async_get(self.hass)
         device = registry.async_get_device_by_identifier(
             (DOMAIN, f"{self.config_entry.unique_id}_{key}"),
             self.config_entry.entry_id,
         )
         if device is not None:
-            registry.async_update_device(device.id, name=name)
+            registry.async_update_device(
+                device.id,
+                name=name or UNDEFINED,
+                sw_version=firmware or UNDEFINED,
+            )
 
     @callback
     def async_set_iveo_type(self, key: str, kind: DeviceKind) -> None:
