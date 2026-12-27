@@ -74,7 +74,7 @@ Stop, or any other command, ends the learning run without saving. A fully automa
 
 If the position is wrong, open or close the cover completely once.
 
-If the server reports no usable position for commeo either, turn on **Estimate positions** in the options. If travel times are already saved for a commeo cover but the option is off, a message under **Settings > Repairs** tells you.
+If the server reports no usable position for commeo either, turn on **Estimate positions** in the options. If travel times are already saved for a commeo cover but the option is off, a message under **Settings > Repairs** tells you. You can ignore this message if the server reports the right positions.
 
 With iveo, the Home Server does not notice when a hand-held transmitter is used. The calculated position is right again after the next full run.
 

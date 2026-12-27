@@ -217,6 +217,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bo
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     await entry.runtime_data.async_save_now()
+    if entry.disabled_by is not None:
+        # Nobody can turn on the option now. But a message that the user has ignored is
+        # invisible anyway, and must not come back later.
+        issue = ir.async_get(hass).async_get_issue(DOMAIN, _issue_id(entry))
+        if issue is not None and issue.dismissed_version is None:
+            ir.async_delete_issue(hass, DOMAIN, issue.issue_id)
     return True
 
 

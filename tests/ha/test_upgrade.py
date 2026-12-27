@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import re
 from typing import Any
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components import selve_home_server
 from custom_components.selve_home_server.const import DOMAIN
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     device_registry as dr,
@@ -138,6 +143,58 @@ async def test_message_follows_the_devices(
     gateway.devices["01"] = left
     await refresh(hass, entry)
     assert issue_of(hass, entry) is not None
+
+
+@pytest.mark.parametrize("is_ignored", [False, True])
+async def test_message_of_a_disabled_integration(
+    hass: HomeAssistant, setup: Setup, is_ignored: bool
+) -> None:
+    """Nobody can turn on the option then. But what the user has ignored stays so."""
+    entry = await setup({SHUTTER: TIMES})
+    issue = issue_of(hass, entry)
+    assert issue is not None
+    ir.async_ignore_issue(hass, DOMAIN, issue.issue_id, is_ignored)
+    entries = hass.config_entries
+    await entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert (issue_of(hass, entry) is not None) == is_ignored
+    await entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    issue = issue_of(hass, entry)
+    assert issue is not None
+    assert (issue.dismissed_version is not None) == is_ignored
+
+
+async def test_message_links_to_the_readme(hass: HomeAssistant, setup: Setup) -> None:
+    """GitHub makes the anchor from a heading, so a new heading would break it."""
+    issue = issue_of(hass, await setup({SHUTTER: TIMES}))
+    assert issue is not None
+    assert issue.learn_more_url is not None
+    page, _, anchor = issue.learn_more_url.partition("#")
+    folder = Path(selve_home_server.__file__).parent
+    manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
+    assert page == manifest["documentation"]
+    readme = (folder.parents[1] / "README.md").read_text("utf-8")
+    headings = re.findall(r"^#+ (.+)$", readme, re.MULTILINE)
+    assert anchor in {
+        re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+        for heading in headings
+    }
+
+
+async def test_enabled_sensor_survives_the_option(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """Whoever used the sensors in version 1.6.0 gets them back without the option."""
+    registry = er.async_get(hass)
+    entry = await setup({SHUTTER: {"motor_position_1": 40}})
+    sensor = entity_id("sensor", f"{SHUTTER}_position_1")
+    registry.async_update_entity(sensor, disabled_by=None)
+    await change_options(hass, entry, {"ignore_position": True})
+    assert registry.async_get(sensor) is None
+    await change_options(hass, entry, {})
+    assert entity_id("sensor", f"{SHUTTER}_position_1") == sensor
+    assert state_of(hass, sensor).state == "60"
 
 
 async def test_message_disappears_with_the_integration(

@@ -74,7 +74,7 @@ Stopp oder jeder andere Fahrbefehl bricht die Lernfahrt ab, ohne etwas zu speich
 
 Stimmt die Position nicht, fahre den Rollladen einmal ganz auf oder zu.
 
-Meldet der Server auch bei commeo keine brauchbare Position, schalte in den Optionen **Position berechnen** ein. Sind für einen commeo-Rollladen schon Laufzeiten gespeichert und die Option ist aus, weist dich eine Meldung unter **Einstellungen > Reparaturen** darauf hin.
+Meldet der Server auch bei commeo keine brauchbare Position, schalte in den Optionen **Position berechnen** ein. Sind für einen commeo-Rollladen schon Laufzeiten gespeichert und die Option ist aus, weist dich eine Meldung unter **Einstellungen > Reparaturen** darauf hin. Meldet der Server die richtigen Positionen, kannst du diese Meldung ignorieren.
 
 Fahrten mit dem Handsender sieht der Home Server bei iveo nicht. Die berechnete Position stimmt dann erst nach der nächsten vollen Fahrt wieder.
 

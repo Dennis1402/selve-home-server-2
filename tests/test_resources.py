@@ -11,6 +11,7 @@ import pytest
 
 from custom_components.selve_home_server import binary_sensor, button, sensor
 from custom_components.selve_home_server.const import (
+    DOMAIN,
     ISSUE_HIDDEN_TRAVEL_TIMES,
     SERVICE_CLEAR_SAVED_POSITION,
 )
@@ -96,6 +97,33 @@ def test_actions_are_described() -> None:
     texts = load("translations/en.json")["services"]
     assert texts.keys() == actions
     assert all(text["name"] and text["description"] for text in texts.values())
+
+
+@pytest.mark.parametrize(
+    ("readme", "language"), [("README.md", "en"), ("README.de.md", "de")]
+)
+def test_readme_uses_the_names_of_the_translation(readme: str, language: str) -> None:
+    """Otherwise, nobody would find the action, the entities and the option."""
+    text = (FOLDER.parents[1] / readme).read_text("utf-8")
+    names = load(f"translations/{language}.json")
+    assert f"`{DOMAIN}.{SERVICE_CLEAR_SAVED_POSITION}`" in text
+    entities = names["entity"]
+    for name in (
+        names["services"][SERVICE_CLEAR_SAVED_POSITION]["name"],
+        names["options"]["step"]["init"]["data"]["ignore_position"],
+        *(entities["number"][f"position_{slot}"]["name"] for slot in (1, 2)),
+        *(entities["sensor"][f"position_{slot}"]["name"] for slot in (1, 2)),
+        *(entities["button"][f"save_position_{slot}"]["name"] for slot in (1, 2)),
+    ):
+        assert f"**{name}**" in text, name
+
+
+def test_changelog_describes_this_version() -> None:
+    """The newest section belongs to the version in the manifest."""
+    text = (FOLDER.parents[1] / "CHANGELOG.md").read_text("utf-8")
+    newest = re.search(r"^## (.+)$", text, re.MULTILINE)
+    assert newest is not None
+    assert newest[1] == load("manifest.json")["version"]
 
 
 def test_messages_are_translated() -> None:

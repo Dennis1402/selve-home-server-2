@@ -21,6 +21,7 @@ from homeassistant.helpers import device_registry as dr, update_coordinator
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util.file import WriteError
 
 from .api import (
     NOT_REPEATABLE,
@@ -172,6 +173,11 @@ class TravelStore(Store[dict[str, Any]]):
         except HomeAssistantError as err:
             self.failure = err
             raise
+        except OSError as err:
+            # For example, if the folder is missing. Home Assistant would not catch it,
+            # and it would stop a reload halfway.
+            self.failure = WriteError(str(err))
+            raise self.failure from err
 
 
 def travel_store(hass: HomeAssistant, entry_id: str) -> TravelStore:

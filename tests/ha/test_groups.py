@@ -275,6 +275,32 @@ async def test_stop_a_member_before_it_starts(
     assert position_of(hass, second) == pytest.approx(40, abs=3)
 
 
+@pytest.mark.parametrize("group_first", [True, False])
+async def test_group_and_members_in_one_action(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    group_first: bool,
+) -> None:
+    """An area contains both, and each member still gets only one stop."""
+    await setup({FIRST: times(100, 3.0), SECOND: times(0, 3.0)})
+    group, *members = [entity_id("cover", key) for key in (GROUP, FIRST, SECOND)]
+    targets = [group, *members] if group_first else [*members, group]
+    await hass.services.async_call(
+        "cover",
+        "set_cover_position",
+        {"entity_id": targets, "position": 40},
+        blocking=True,
+    )
+    await asyncio.sleep(2.5)
+    assert [position_of(hass, c) for c in targets] == pytest.approx([40] * 3, abs=2)
+    for sid, movement in (("04", "moveDown"), ("09", "moveUp")):
+        sent = [command for number, command, _ in gateway.commands if number == sid]
+        assert set(sent) == {movement, "stop"}
+        assert sent.index("stop") == len(sent) - 1
+
+
 async def test_member_that_is_disabled_on_its_way(
     hass: HomeAssistant, setup: Setup, entity_id: Find
 ) -> None:

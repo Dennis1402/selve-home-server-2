@@ -925,14 +925,30 @@ async def test_cancelled_write_is_repeated(
     assert saved["saved_position_1"] == 40
 
 
+@pytest.mark.parametrize("error", [WriteError("disk full"), OSError("read-only")])
+async def test_reload_although_the_storage_fails(
+    hass: HomeAssistant, setup: Setup, caplog: pytest.LogCaptureFixture, error: Any
+) -> None:
+    """Otherwise, only a restart of Home Assistant would help.
+
+    Home Assistant itself only catches the first of these errors.
+    """
+    entry = await setup({"iv_01": TIMES})
+    entry.runtime_data.async_store_travel("iv_01", position=70.0)
+    with patch(f"{STORE}._async_write_data", side_effect=error):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert str(error) in caplog.text
+
+
+@pytest.mark.parametrize("error", [WriteError("disk full"), OSError("read-only")])
 async def test_motor_position_that_cannot_be_written(
-    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, error: Any
 ) -> None:
     """The motor has replaced its position anyway, so the old one would be wrong."""
     enable_motor_positions(hass, BLIND)
     entry = await setup({BLIND: {"motor_position_1": 0}})
     save = entity_id("button", f"{BLIND}_save_position_1")
-    with patch(f"{STORE}._async_write_data", side_effect=WriteError("disk full")):
+    with patch(f"{STORE}._async_write_data", side_effect=error):
         await call(hass, "button.press", save)
     assert gateway.commands == [("07", "saveP1", None)]
     assert state_of(hass, entity_id("sensor", f"{BLIND}_position_1")).state == "70"

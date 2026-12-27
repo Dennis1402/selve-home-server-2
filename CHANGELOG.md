@@ -2,6 +2,22 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.7.0
+
+- iveo groups now have a position slider, as soon as the travel times of all their covers are known. Each cover is started and stopped on its own, so they do not move at exactly the same time.
+- An iveo group now also shows the movement and the position while only one of its covers moves.
+- The new action **Clear saved position** deletes position 1 or 2 that Home Assistant has saved for a cover. Before, you could only change it.
+- Since version 1.6.0, the travel times of commeo covers are hidden if **Estimate positions** is off. If you have such covers, a message under **Settings > Repairs** now names them and says what to do. The saved values are still there.
+- The sensors for positions 1 and 2 of commeo covers are now disabled at first, like the buttons that save these positions. If you already have these sensors, nothing changes for you.
+- If a travel time or a saved position cannot be written, for example because the disk is full, an error message now appears and the old value stays. Before, the new value was shown, but was lost after a restart.
+- Pressing **Start learning run** or **End reached** twice no longer leads to a wrong travel time. Turning the slats now ends a learning run.
+- A commeo cover no longer saves a position while a movement for it is still waiting to be sent.
+- Switches and buttons no longer wait for those of other devices. If you switch something on and off quickly, only the last command counts.
+- If you send a command while the state is being fetched, the old state is no longer shown again for a moment.
+- If you delete a device and teach it in again, it now comes back without a reload.
+- If you disable a cover, its buttons and groups now notice it at once.
+- The diagnostics file now also says if a position is reported or calculated.
+
 ## 1.6.0
 
 - The device page now shows where **Go to position 1** and **Go to position 2** move an iveo cover with travel times. You can also enter or change the value there, without moving the cover.
