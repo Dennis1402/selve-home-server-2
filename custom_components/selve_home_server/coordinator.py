@@ -19,7 +19,6 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.typing import UNDEFINED
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -389,7 +388,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     dr.async_get(self.hass).async_update_device(
                         self.hub_id,
                         name=info.name,
-                        sw_version=info.firmware or UNDEFINED,
+                        sw_version=info.firmware or self._info.firmware,
                     )
                 self._info = info
             self._info_expires = monotonic() + GATEWAY_INFO_INTERVAL
@@ -488,8 +487,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         if device is not None:
             registry.async_update_device(
                 device.id,
-                name=name or UNDEFINED,
-                sw_version=firmware or UNDEFINED,
+                name=name or device.name,
+                sw_version=firmware or device.sw_version,
             )
 
     @callback

@@ -601,14 +601,14 @@ async def test_renamed_group(
     entry = await setup()
     coordinator = entry.runtime_data
     questions = gateway.count("GetConfig")
-    rename = coordinator._async_rename_device
-    with patch.object(coordinator, "_async_rename_device", wraps=rename) as renamed:
+    update = coordinator._async_update_device
+    with patch.object(coordinator, "_async_update_device", wraps=update) as updated:
         await refresh(hass, entry)
-        renamed.assert_not_called()
+        updated.assert_not_called()
         gateway.devices["10"]["name"] = base64.b64encode("Küche".encode()).decode()
         for _ in range(2):
             await refresh(hass, entry)
-        renamed.assert_called_once_with(GROUP, "Küche")
+        updated.assert_called_once_with(GROUP, "Küche")
     assert group_name(hass, entry) == "Küche"
     assert gateway.count("GetConfig") == questions
 
