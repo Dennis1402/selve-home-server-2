@@ -401,6 +401,8 @@ TRAVEL_ENTITIES = (
     ("number", "closing_time"),
     ("button", "learn_start"),
     ("button", "learn_finish"),
+    ("number", "position_1"),
+    ("number", "position_2"),
 )
 
 
@@ -419,10 +421,10 @@ async def test_travel_times_disappear_with_the_option(
             if registry.async_get_entity_id(platform, DOMAIN, f"{MAC}_{device}_{key}")
         ]
 
-    assert len(existing("cm_0000006d")) == len(existing("iv_01")) == 4
+    assert len(existing("cm_0000006d")) == len(existing("iv_01")) == 6
     await change_options(hass, entry, {})
     assert existing("cm_0000006d") == []
-    assert len(existing("iv_01")) == 4
+    assert len(existing("iv_01")) == 6
     position = entity_id("button", "cm_0000006d_go_position_1")
     assert state_of(hass, position).state != "unavailable"
     # The times are back together with the option

@@ -43,6 +43,7 @@ from .const import (
     CMD_UP,
     CONF_IGNORE_POSITION,
     CONF_IMPORT_GROUPS,
+    CONF_INVERT_POSITION,
     CONF_INVERT_SWITCH,
     CONF_IVEO_SWITCHES,
     DEFAULT_SCAN_INTERVAL,
@@ -785,15 +786,44 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             await self._store.async_save(self._travel)
             self._travel_changed = False
 
+    def convert_position(self, position: int, is_awning: bool) -> int:
+        """Convert a position between SELVE and Home Assistant, in both ways."""
+        inverted = self.config_entry.options.get(CONF_INVERT_POSITION, False)
+        return position if is_awning != inverted else 100 - position
+
     def saved_position(self, key: str, slot: int) -> int | None:
-        """Return a position that the user has saved in Home Assistant."""
-        position = self._travel.get(key, {}).get(f"saved_position_{slot}")
-        return None if position is None else round(position)
+        """Return where a saved position is, as Home Assistant counts it.
+
+        None means that nothing is saved. If the motor keeps its positions itself, it
+        means that nobody knows: the server does not tell what a motor has saved.
+        """
+        stored = self._travel.get(key, {})
+        device = self.data.devices.get(key)
+        if device is None or self.manages_positions(device):
+            position = stored.get(f"saved_position_{slot}")
+            return None if position is None else round(position)
+        position = stored.get(f"motor_position_{slot}")
+        if position is None:
+            return None
+        return self.convert_position(round(position), device.is_awning)
 
     @callback
     def async_save_position(self, key: str, slot: int, position: int) -> None:
         """Save a position in Home Assistant."""
         self.async_store_travel(key, **{f"saved_position_{slot}": position})
+        self.async_update_listeners()
+
+    @callback
+    def async_note_motor_position(
+        self, key: str, slot: int, position: int | None
+    ) -> None:
+        """Remember what a motor has saved itself, or that it is unknown.
+
+        The position is the one of SELVE. So it stays right if the user inverts the
+        positions of Home Assistant later.
+        """
+        self.async_store_travel(key, **{f"motor_position_{slot}": position})
+        self.async_update_listeners()
 
     def needs_travel_times(self, device: SelveDevice) -> bool:
         """Return True for covers that do not report their position."""
@@ -801,4 +831,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             device.kind is DeviceKind.COVER
             and not device.is_group
             and device.position is None
+        )
+
+    def manages_positions(self, device: SelveDevice) -> bool:
+        """Return True if positions are calculated and saved in Home Assistant."""
+        return (
+            self.needs_travel_times(device) and self.travel_times(device.key).configured
         )

@@ -1,4 +1,4 @@
-"""Numbers of the SELVE Home Server 2: travel times to estimate positions."""
+"""Numbers of the SELVE Home Server 2: travel times and saved positions."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from homeassistant.components.number import (
     NumberEntity,
     NumberMode,
 )
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -27,14 +27,16 @@ async def async_setup_entry(
     entry: SelveConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up travel times for covers that do not report their position."""
+    """Set up the numbers of covers that do not report their position."""
 
     def create(
         coordinator: SelveCoordinator, device: SelveDevice
-    ) -> Iterator[SelveTravelTime]:
+    ) -> Iterator[NumberEntity]:
         if coordinator.needs_travel_times(device):
             yield SelveTravelTime(coordinator, device, "opening")
             yield SelveTravelTime(coordinator, device, "closing")
+            yield SelveSavedPosition(coordinator, device, 1)
+            yield SelveSavedPosition(coordinator, device, 2)
 
     async_add_devices(entry, async_add_entities, create)
 
@@ -75,3 +77,37 @@ class SelveTravelTime(SelveEntity, NumberEntity):
         self.coordinator.async_store_travel(self.device_key, **{self._direction: value})
         # The cover gets its position slider as soon as both times are set
         self.coordinator.async_update_listeners()
+
+
+class SelveSavedPosition(SelveEntity, NumberEntity):
+    """A position that Home Assistant has saved. It is unknown until then."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    # A slider would show an unknown position as 0
+    _attr_mode = NumberMode.BOX
+    _attr_native_max_value = 100
+    _attr_native_min_value = 0
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(
+        self, coordinator: SelveCoordinator, device: SelveDevice, slot: int
+    ) -> None:
+        """Set up the number."""
+        super().__init__(coordinator, device, f"position_{slot}")
+        self._attr_translation_key = f"position_{slot}"
+        self._slot = slot
+
+    @property
+    def available(self) -> bool:
+        """Return False without travel times, because nothing can go there."""
+        return super().available and self.coordinator.manages_positions(self.device)
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the saved position."""
+        return self.coordinator.saved_position(self.device_key, self._slot)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Save the position without going there first."""
+        self.coordinator.async_save_position(self.device_key, self._slot, round(value))

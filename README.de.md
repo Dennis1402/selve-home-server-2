@@ -84,7 +84,11 @@ Sobald die Laufzeiten bekannt sind, merkt sich Home Assistant bei iveo zwei eige
 2. Drücke auf der Geräteseite **Als Position 1 speichern**.
 3. **Position 1 anfahren** fährt ihn ab jetzt dorthin.
 
-Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ist in Home Assistant nichts gespeichert, fährt der Rollladen die Zwischen- oder Lüftungsposition an, die im Motor eingestellt ist. Wo er dabei stehen bleibt, meldet iveo nicht. Die Position ist dann bis zur nächsten vollen Fahrt unbekannt.
+Unter **Konfiguration** zeigt **Position 1**, wohin die Taste fährt. Dort kannst du den Wert auch direkt eintragen oder ändern, ohne den Rollladen zu bewegen. Solange nichts gespeichert ist, ist **Position 1 anfahren** nicht verfügbar.
+
+Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ohne Laufzeiten fahren die Tasten die Zwischen- oder Lüftungsposition an, die im Motor eingestellt ist. Wo er dabei stehen bleibt, meldet iveo nicht.
+
+Bei commeo speichert der Motor die Positionen selbst, und sie gelten auch für Handsender. Ob und wo eine gespeichert ist, verrät der Home Server nicht. Deshalb bleiben die Tasten dort immer verfügbar. Die Sensoren **Position 1** und **Position 2** zeigen, was zuletzt über Home Assistant gespeichert wurde, sonst „Unbekannt“. Aktiviere dafür die Entität **Als Position 1 speichern**. Speicherst du danach mit dem Handsender eine andere Position, erfährt Home Assistant das nicht.
 
 ## Optionen
 

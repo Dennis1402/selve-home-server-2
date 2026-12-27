@@ -206,6 +206,12 @@
       },
       "opening_time": {
         "name": "Opening time"
+      },
+      "position_1": {
+        "name": "Position 1"
+      },
+      "position_2": {
+        "name": "Position 2"
       }
     },
     "select": {
@@ -226,6 +232,12 @@
           "normal": "Normal",
           "sunny": "Sunny"
         }
+      },
+      "position_1": {
+        "name": "Position 1"
+      },
+      "position_2": {
+        "name": "Position 2"
       },
       "rssi": {
         "name": "Wi-Fi signal"
@@ -264,6 +276,9 @@
     },
     "learning_too_short": {
       "message": "The learning run was too short or not active. Nothing was saved."
+    },
+    "position_not_saved": {
+      "message": "Position {number} is not saved yet. Move the cover to the place you want and press \"Save as position {number}\", or enter the value on the device page."
     },
     "position_unknown": {
       "message": "The position is not known yet. Open or close the cover completely once."

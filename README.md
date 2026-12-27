@@ -84,7 +84,11 @@ Once the travel times are known, Home Assistant remembers two positions of its o
 2. Press **Save as position 1** on the device page.
 3. From now on, **Go to position 1** moves it there.
 
-These positions only exist in Home Assistant, not for hand-held transmitters. If nothing is saved in Home Assistant, the cover moves to the intermediate or ventilation position that is set in the motor. iveo does not report where it stops, so the position is unknown until the next full run.
+Under **Configuration**, **Position 1** shows where the button goes. You can also enter or change the value there without moving the cover. As long as nothing is saved, **Go to position 1** is unavailable.
+
+These positions only exist in Home Assistant, not for hand-held transmitters. Without travel times, the buttons move the cover to the intermediate or ventilation position that is set in the motor. iveo does not report where it stops.
+
+commeo motors save the positions themselves, and hand-held transmitters use them too. The Home Server does not tell if or where one is saved, so the buttons always stay available there. The sensors **Position 1** and **Position 2** show what was last saved with Home Assistant, or else "Unknown". To use this, enable the entity **Save as position 1**. If you save another position with a hand-held transmitter afterwards, Home Assistant does not notice.
 
 ## Options
 

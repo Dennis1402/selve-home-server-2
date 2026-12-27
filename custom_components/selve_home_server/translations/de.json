@@ -165,7 +165,7 @@
         "name": "Regenalarm"
       },
       "sensor_lost": {
-        "name": "Sensor verloren"
+        "name": "Sensorverbindung verloren"
       },
       "wind_alarm": {
         "name": "Windalarm"
@@ -206,6 +206,12 @@
       },
       "opening_time": {
         "name": "Laufzeit auf"
+      },
+      "position_1": {
+        "name": "Position 1"
+      },
+      "position_2": {
+        "name": "Position 2"
       }
     },
     "select": {
@@ -226,6 +232,12 @@
           "normal": "Normal",
           "sunny": "Sonnig"
         }
+      },
+      "position_1": {
+        "name": "Position 1"
+      },
+      "position_2": {
+        "name": "Position 2"
       },
       "rssi": {
         "name": "WLAN-Signal"
@@ -264,6 +276,9 @@
     },
     "learning_too_short": {
       "message": "Die Lernfahrt war zu kurz oder nicht aktiv. Es wurde nichts gespeichert."
+    },
+    "position_not_saved": {
+      "message": "Position {number} ist noch nicht gespeichert. Fahre den Rollladen an die gewünschte Stelle und drücke „Als Position {number} speichern“, oder trage den Wert auf der Geräteseite ein."
     },
     "position_unknown": {
       "message": "Die Position ist noch nicht bekannt. Fahre den Rollladen einmal ganz auf oder ganz zu."

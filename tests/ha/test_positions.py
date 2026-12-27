@@ -173,15 +173,11 @@ async def test_own_positions(
     await call(hass, "button.press", entity_id("button", "iv_01_go_position_1"))
     await asyncio.sleep(0.8)
     assert position_of(hass, cover) == 40
-    # Nothing is saved as position 2, so the motor uses its own
+    # Nothing is saved as position 2, so nothing happens
+    sent = len(gateway.commands)
     await call(hass, "button.press", entity_id("button", "iv_01_go_position_2"))
-    assert names(gateway)[-1] == "movetoP2"
-    assert position_of(hass, cover) is None
-    with pytest.raises(ServiceValidationError):
-        await call(hass, "cover.set_cover_position", cover, position=10)
-    await call(hass, "cover.open_cover", cover)
-    await asyncio.sleep(1.2)
-    assert position_of(hass, cover) == 100
+    assert len(gateway.commands) == sent
+    assert position_of(hass, cover) == 40
 
 
 async def test_learning_run(

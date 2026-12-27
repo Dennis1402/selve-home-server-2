@@ -700,14 +700,19 @@ async def test_planned_stop_during_a_newer_command(  # noqa: PLR0917
 
     If the server refuses that, the motor is still on its old way.
     """
-    await setup(travel(100))
+    coordinator = (await setup(travel(100))).runtime_data
     cover = entity_id("cover", IVEO)
     await call(hass, "cover.set_cover_position", cover, position=40)
     await asyncio.sleep(0.4)
     gateway.delay, gateway.reject_next = 0.4, rejected
-    button = entity_id("button", f"{IVEO}_go_position_2")
-    move = hass.async_create_task(call(hass, "button.press", button))
-    results = await asyncio.gather(move, return_exceptions=True)
+
+    async def move() -> None:
+        """Move the motor without its cover, which would cancel the stop first."""
+        device = coordinator.data.devices[IVEO]
+        await coordinator.async_send_command(device, "movetoP2")
+        coordinator.async_forget_position(IVEO)
+
+    results = await asyncio.gather(move(), return_exceptions=True)
     gateway.delay = 0
     await asyncio.sleep(0.6)
     assert [type(result) for result in results] == [

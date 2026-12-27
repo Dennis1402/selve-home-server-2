@@ -83,13 +83,13 @@ async def test_position_button_cancels_planned_stop(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
     """The stop that was planned for a position does not hit the next run."""
-    await setup(FAST)
+    await setup({"iv_01": {**FAST["iv_01"], "saved_position_2": 0}})
     await call(
         hass, "cover.set_cover_position", entity_id("cover", "iv_01"), position=40
     )
     await call(hass, "button.press", entity_id("button", "iv_01_go_position_2"))
     await asyncio.sleep(0.9)
-    assert [command for _, command, _ in gateway.commands] == ["moveDown", "movetoP2"]
+    assert [command for _, command, _ in gateway.commands] == ["moveDown", "moveDown"]
 
 
 async def test_simultaneous_positions_leave_one_stop(

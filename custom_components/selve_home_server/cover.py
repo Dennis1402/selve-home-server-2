@@ -30,7 +30,6 @@ from .const import (
     CMD_STEP_UP,
     CMD_STOP,
     CMD_UP,
-    CONF_INVERT_POSITION,
     DOMAIN,
     MAX_STOP_LEAD,
     MAX_TRAVEL_TIME,
@@ -128,10 +127,7 @@ class SelveBaseCover(SelveEntity, CoverEntity):
 
     def _convert(self, position: int) -> int:
         """Convert a position between SELVE and Home Assistant, in both ways."""
-        inverted = self.coordinator.config_entry.options.get(
-            CONF_INVERT_POSITION, False
-        )
-        return position if self._is_awning != inverted else 100 - position
+        return self.coordinator.convert_position(position, self._is_awning)
 
     def _position_of(self, device: SelveDevice) -> int | None:
         """Return the reported position of a device, or else the estimated one."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import EntityCategory
@@ -25,6 +26,9 @@ from .entity import SelveEntity, async_add_devices
 from .models import DeviceKind, SelveDevice
 
 PARALLEL_UPDATES = 1
+
+# The constant in homeassistant.components.cover is deprecated
+ATTR_POSITION = "position"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -125,46 +129,79 @@ class SelveButton(SelveEntity, ButtonEntity):
         if description.slot and coordinator.needs_travel_times(device):
             self._attr_entity_registry_enabled_default = True
 
+    @property
+    def available(self) -> bool:
+        """Return False if Home Assistant has no position to go to.
+
+        This is only known where Home Assistant manages the positions. Otherwise, the
+        motor has its own, which may come from a hand-held transmitter. The server does
+        not tell if there are any, so these buttons stay available.
+        """
+        if not super().available:
+            return False
+        slot = self.entity_description.slot
+        if slot is None or not self.coordinator.manages_positions(self.device):
+            return True
+        if self.device_key not in self.coordinator.motors:
+            # The cover is disabled, so nobody could stop the motor in time
+            return False
+        return (
+            not self.entity_description.moves
+            or self.coordinator.saved_position(self.device_key, slot) is not None
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return where the button goes, if this is known."""
+        slot = self.entity_description.slot
+        if slot is None or not self.entity_description.moves:
+            return None
+        position = self.coordinator.saved_position(self.device_key, slot)
+        return None if position is None else {ATTR_POSITION: position}
+
     async def async_press(self) -> None:
         """Send the command, or use a position saved in Home Assistant."""
-        if await self._async_use_own_position():
-            return
         device = self.device
+        slot = self.entity_description.slot
+        if slot is not None and self.coordinator.manages_positions(device):
+            await self._async_use_own_position(slot)
+            return
         await self.coordinator.async_send_command(
             device, self.entity_description.command
         )
-        if self.entity_description.moves and device.position is None:
+        if not self.entity_description.moves:
+            if slot is not None:
+                # While it moves, the reported position is already outdated
+                position = None if device.run_state else device.position
+                self.coordinator.async_note_motor_position(device.key, slot, position)
+        elif device.position is None:
             # Where the motor stops is only known to the motor
             self.coordinator.async_forget_position(device.key)
 
-    async def _async_use_own_position(self) -> bool:
+    async def _async_use_own_position(self, slot: int) -> None:
         """Save or approach a position without the help of the motor.
 
         iveo motors confirm neither that they have saved a position nor where they
         stop. With known travel times, Home Assistant can do both itself.
-        Return False if the motor has to do it.
         """
-        slot = self.entity_description.slot
         key = self.device_key
         motor = self.coordinator.motors.get(key)
-        if (
-            slot is None
-            or motor is None
-            or self.device.position is not None
-            or not self.coordinator.travel_times(key).configured
-        ):
-            return False
         if self.entity_description.moves:
-            if (saved := self.coordinator.saved_position(key, slot)) is None:
-                return False
+            saved = self.coordinator.saved_position(key, slot)
+            if motor is None or saved is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="position_not_saved",
+                    translation_placeholders={"number": str(slot)},
+                )
             await motor.async_set_cover_position(position=saved)
-            return True
-        if (position := motor.current_cover_position) is None:
+            return
+        position = motor.current_cover_position if motor is not None else None
+        if position is None:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="position_unknown"
             )
         self.coordinator.async_save_position(key, slot, position)
-        return True
 
 
 class SelveLearnButton(SelveEntity, ButtonEntity):

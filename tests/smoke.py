@@ -22,11 +22,13 @@ DOMAIN = "selve_home_server"
 START_TIMEOUT = 240
 EXPECTED = {
     f"{MAC}_cm_0000006d",
+    f"{MAC}_cm_0000006d_position_1",
     f"{MAC}_cm_007fe604",
     f"{MAC}_cm_00d88019_illuminance",
     f"{MAC}_group_cm_00000002",
     f"{MAC}_iv_01",
     f"{MAC}_iv_01_opening_time",
+    f"{MAC}_iv_01_position_1",
     f"{MAC}_iv_01_device_type",
 }
 

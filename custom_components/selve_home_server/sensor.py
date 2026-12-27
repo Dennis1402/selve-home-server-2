@@ -1,4 +1,4 @@
-"""Sensors of the SELVE Home Server 2: weather values and gateway diagnostics."""
+"""Sensors of the SELVE Home Server 2: weather, saved positions and diagnostics."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     LIGHT_LUX,
+    PERCENTAGE,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
     UnitOfSpeed,
@@ -22,9 +23,10 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .const import CONF_IGNORE_POSITION
 from .coordinator import SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, SelveGatewayEntity, async_add_devices
-from .models import GatewayInfo, LightState, SelveDevice, SensorReadings
+from .models import DeviceKind, GatewayInfo, LightState, SelveDevice, SensorReadings
 
 PARALLEL_UPDATES = 0
 
@@ -34,6 +36,13 @@ class SelveSensorDescription(SensorEntityDescription):
     """Describe a value of a commeo sensor."""
 
     value_fn: Callable[[SensorReadings], float | str | None]
+
+
+@dataclass(frozen=True, kw_only=True)
+class SelvePositionDescription(SensorEntityDescription):
+    """Describe a position that a motor has saved."""
+
+    slot: int
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,6 +58,7 @@ SENSORS = (
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
         value_fn=lambda readings: readings.temperature,
     ),
     SelveSensorDescription(
@@ -56,6 +66,7 @@ SENSORS = (
         device_class=SensorDeviceClass.WIND_SPEED,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
+        suggested_display_precision=1,
         value_fn=lambda readings: readings.wind_speed,
     ),
     SelveSensorDescription(
@@ -63,6 +74,7 @@ SENSORS = (
         device_class=SensorDeviceClass.ILLUMINANCE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=LIGHT_LUX,
+        suggested_display_precision=0,
         value_fn=lambda readings: readings.illuminance,
     ),
     *(
@@ -73,6 +85,7 @@ SENSORS = (
             device_class=SensorDeviceClass.ILLUMINANCE,
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=LIGHT_LUX,
+            suggested_display_precision=0,
             value_fn=value_fn,
         )
         for number, value_fn in (
@@ -92,6 +105,18 @@ SENSORS = (
     ),
 )
 
+POSITION_SENSORS = tuple(
+    SelvePositionDescription(
+        key=f"position_{slot}",
+        translation_key=f"position_{slot}",
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=0,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        slot=slot,
+    )
+    for slot in (1, 2)
+)
+
 GATEWAY_SENSORS = (
     SelveGatewaySensorDescription(
         key="rssi",
@@ -99,6 +124,7 @@ GATEWAY_SENSORS = (
         device_class=SensorDeviceClass.SIGNAL_STRENGTH,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        suggested_display_precision=0,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
         value_fn=lambda info: info.rssi,
@@ -131,7 +157,16 @@ async def async_setup_entry(
 
     def create(
         coordinator: SelveCoordinator, device: SelveDevice
-    ) -> Iterator[SelveSensor]:
+    ) -> Iterator[SensorEntity]:
+        if (
+            device.kind is DeviceKind.COVER
+            and device.has_feedback
+            and not device.is_group
+            and not entry.options.get(CONF_IGNORE_POSITION, False)
+        ):
+            # The others have numbers instead, because Home Assistant can change them
+            for position in POSITION_SENSORS:
+                yield SelvePositionSensor(coordinator, device, position)
         if device.readings is None:
             return
         for description in SENSORS:
@@ -161,6 +196,33 @@ class SelveSensor(SelveEntity, SensorEntity):
         """Return the value."""
         readings = self.device.readings
         return self.entity_description.value_fn(readings) if readings else None
+
+
+class SelvePositionSensor(SelveEntity, SensorEntity):
+    """Where a motor goes that has saved a position itself.
+
+    The server does not tell this. So it is unknown until the position is saved with
+    the button in Home Assistant.
+    """
+
+    entity_description: SelvePositionDescription
+
+    def __init__(
+        self,
+        coordinator: SelveCoordinator,
+        device: SelveDevice,
+        description: SelvePositionDescription,
+    ) -> None:
+        """Set up the sensor."""
+        super().__init__(coordinator, device, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the position, as the cover counts it."""
+        return self.coordinator.saved_position(
+            self.device_key, self.entity_description.slot
+        )
 
 
 class SelveGatewaySensor(SelveGatewayEntity, SensorEntity):

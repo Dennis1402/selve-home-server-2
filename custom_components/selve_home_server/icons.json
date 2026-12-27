@@ -5,7 +5,9 @@
       "frost_alarm": { "default": "mdi:snowflake", "state": { "on": "mdi:snowflake-alert" } },
       "obstacle": { "default": "mdi:window-shutter", "state": { "on": "mdi:window-shutter-alert" } },
       "overload": { "default": "mdi:engine-outline", "state": { "on": "mdi:engine-off-outline" } },
+      "rain": { "default": "mdi:weather-partly-cloudy", "state": { "on": "mdi:weather-rainy" } },
       "rain_alarm": { "default": "mdi:weather-partly-cloudy", "state": { "on": "mdi:weather-pouring" } },
+      "sensor_lost": { "default": "mdi:access-point", "state": { "on": "mdi:access-point-off" } },
       "wind_alarm": { "default": "mdi:weather-windy", "state": { "on": "mdi:weather-windy-variant" } },
       "wind_threshold": { "default": "mdi:weather-windy", "state": { "on": "mdi:weather-windy-variant" } }
     },
@@ -21,7 +23,9 @@
     },
     "number": {
       "closing_time": { "default": "mdi:arrow-down-bold" },
-      "opening_time": { "default": "mdi:arrow-up-bold" }
+      "opening_time": { "default": "mdi:arrow-up-bold" },
+      "position_1": { "default": "mdi:numeric-1-circle-outline" },
+      "position_2": { "default": "mdi:numeric-2-circle-outline" }
     },
     "select": {
       "device_type": { "default": "mdi:window-shutter-cog", "state": { "switch": "mdi:power-socket-de" } }
@@ -36,6 +40,8 @@
           "twilight": "mdi:weather-sunset"
         }
       },
+      "position_1": { "default": "mdi:numeric-1-circle-outline" },
+      "position_2": { "default": "mdi:numeric-2-circle-outline" },
       "sun": { "default": "mdi:white-balance-sunny" }
     },
     "switch": {
