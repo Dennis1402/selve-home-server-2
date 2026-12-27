@@ -39,11 +39,13 @@
         "description": "Geräte, Entitäten und Automationen bleiben erhalten.",
         "data": {
           "host": "Adresse",
-          "password": "Passwort"
+          "password": "Passwort",
+          "remove_password": "Gespeichertes Passwort entfernen"
         },
         "data_description": {
           "host": "IP-Adresse oder Hostname des Home Servers",
-          "password": "Leer lassen, um das gespeicherte Passwort zu behalten."
+          "password": "Leer lassen, um das gespeicherte Passwort zu behalten.",
+          "remove_password": "Einschalten, wenn der Home Server kein Passwort mehr verlangt."
         }
       }
     },

@@ -336,9 +336,21 @@ async def test_expected_state_does_not_replace_fetched_state(
 
 
 @pytest.mark.usefixtures("quick")
-@pytest.mark.parametrize("key", ["cm_0000006d", "group_cm_00000002"])
-async def test_newer_command_wins(
-    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+@pytest.mark.parametrize(
+    ("key", "message"),
+    [
+        ("cm_0000006d", "command_superseded"),
+        # The other members have not moved, so the rejection is what matters
+        ("group_cm_00000002", "command_failed"),
+    ],
+)
+async def test_newer_command_wins(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    message: str,
 ) -> None:
     """A rejected command is not repeated into a newer one for the same motor."""
     await setup()
@@ -351,7 +363,7 @@ async def test_newer_command_wins(
     await call(hass, "button.press", newer)
     with pytest.raises(HomeAssistantError) as error:
         await old
-    assert error.value.translation_key == "command_superseded"
+    assert error.value.translation_key == message
     assert gateway.commands == [("01", "movetoP1", None)]
 
 

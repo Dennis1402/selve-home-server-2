@@ -45,6 +45,7 @@ from .const import (
     CONF_IMPORT_GROUPS,
     CONF_INVERT_POSITION,
     CONF_INVERT_SWITCH,
+    CONF_REMOVE_PASSWORD,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MAX_SCAN_INTERVAL,
@@ -174,11 +175,11 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Change address or password."""
         entry = self._get_reconfigure_entry()
+        saved = entry.data.get(CONF_PASSWORD, "")
         if user_input is not None:
             # An empty field keeps the password, which is not sent to the browser
-            password = user_input.get(CONF_PASSWORD) or entry.data.get(
-                CONF_PASSWORD, ""
-            )
+            kept = "" if user_input.get(CONF_REMOVE_PASSWORD) else saved
+            password = user_input.get(CONF_PASSWORD) or kept
             info = await self._async_check(user_input[CONF_HOST], password)
             if info is not None:
                 await self.async_set_unique_id(info.unique_id)
@@ -187,14 +188,18 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry,
                     data_updates={CONF_HOST: self._host, CONF_PASSWORD: password},
                 )
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_HOST): TextSelector(),
-                vol.Optional(CONF_PASSWORD): PASSWORD_SELECTOR,
-            }
-        )
+        fields: dict[vol.Marker, Any] = {
+            vol.Required(CONF_HOST): TextSelector(),
+            vol.Optional(CONF_PASSWORD): PASSWORD_SELECTOR,
+        }
+        if saved:
+            fields[vol.Optional(CONF_REMOVE_PASSWORD, default=False)] = (
+                BooleanSelector()
+            )
         return self._async_form(
-            "reconfigure", schema, user_input or {CONF_HOST: entry.data[CONF_HOST]}
+            "reconfigure",
+            vol.Schema(fields),
+            user_input or {CONF_HOST: entry.data[CONF_HOST]},
         )
 
     @callback

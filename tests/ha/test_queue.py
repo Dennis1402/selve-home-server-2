@@ -546,7 +546,7 @@ async def test_cancelled_update_while_it_waits(setup: Setup) -> None:
     """A cancelled update ends at once, and the next one works."""
     coordinator = (await setup()).runtime_data
     plan_id = coordinator.async_plan_stop("x", 1.5)
-    waiting = asyncio.create_task(coordinator._async_let_stops_pass())
+    waiting = asyncio.create_task(coordinator._async_let_stops_pass(monotonic() + 5))
     await asyncio.sleep(0.01)
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -562,7 +562,7 @@ async def test_old_stop_does_not_remove_a_newer_plan(setup: Setup) -> None:
     old = coordinator.async_plan_stop("x", 1.5)
     new = coordinator.async_plan_stop("x", 1.5)
     assert old != new
-    waiting = asyncio.create_task(coordinator._async_let_stops_pass())
+    waiting = asyncio.create_task(coordinator._async_let_stops_pass(monotonic() + 5))
     await asyncio.sleep(0.01)
     coordinator.async_forget_stop("x", old)
     await asyncio.sleep(0.01)
@@ -585,7 +585,7 @@ async def test_stop_that_ends_during_the_check(setup: Setup) -> None:
 
     coordinator._planned_stops = EndsDuringCheck()
     plan_id = coordinator.async_plan_stop("x", 1.5)
-    await asyncio.wait_for(coordinator._async_let_stops_pass(), 0.5)
+    await asyncio.wait_for(coordinator._async_let_stops_pass(monotonic() + 5), 0.5)
 
 
 @pytest.mark.parametrize(

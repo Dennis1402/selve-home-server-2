@@ -178,7 +178,7 @@ async def test_reconfigure_with_new_password(
     """A new password counts, also if the old one is to be removed."""
     entry = await setup()
     form = await entry.start_reconfigure_flow(hass)
-    gateway.password = "new"  # noqa: S105
+    gateway.password = "new"
     result = await enter(
         hass, form, host=gateway.host, password="new", remove_password=True
     )

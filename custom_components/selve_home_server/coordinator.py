@@ -66,6 +66,7 @@ from .models import (
     DeviceDetails,
     DeviceKind,
     GatewayInfo,
+    RunState,
     SelveDevice,
     SelveSystem,
     device_key,
@@ -124,7 +125,7 @@ class Motor(Protocol):
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move to a position."""
 
-    def async_group_moved(self, direction: int) -> None:
+    def async_group_moved(self, run_state: RunState) -> None:
         """Track a movement that a group has started or stopped."""
 
     def async_group_moved_to(self, position: int) -> None:
@@ -197,6 +198,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._travel_changed = False
         self._estimators: dict[str, TravelEstimator] = {}
         self.motors: dict[str, Motor] = {}
+        # What iveo switches were told last, because they report nothing
+        self.assumed_switches: dict[str, bool] = {}
 
     async def _async_setup(self) -> None:
         """Load what is needed once, before the first update."""
@@ -204,10 +207,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     async def _async_update_data(self) -> SelveData:
         """Fetch the state of all devices."""
-        if self.data is not None:
-            await self._async_let_stops_pass()
+        # All queries of an update together wait no longer than this
+        give_up = monotonic() + MAX_UPDATE_DELAY
         try:
+            await self._async_let_stops_pass(give_up)
             info = await self._async_get_info()
+            await self._async_let_stops_pass(give_up)
             self.raw_states = await self._async_get_states()
         except SelveAuthError as err:
             raise ConfigEntryAuthFailed(
@@ -234,7 +239,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         self._failures = 0
         self._gap_started = None
-        await self._async_load_details()
+        await self._async_load_details(give_up)
         devices = self._keep_positions(self._parse())
         self._async_sync_group_names(devices)
         moving = any(device.run_state for device in devices.values())
@@ -246,9 +251,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         )
         return SelveData(info, devices)
 
-    async def _async_let_stops_pass(self) -> None:
+    async def _async_let_stops_pass(self, give_up: float) -> None:
         """Wait while the planned stop of an iveo motor is about to be sent."""
-        give_up = monotonic() + MAX_UPDATE_DELAY
         while (now := monotonic()) < give_up:
             # Before the check, so that a stop that ends after it is noticed
             self._stop_is_over.clear()
@@ -411,7 +415,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             }
         return devices
 
-    async def _async_load_details(self) -> None:
+    async def _async_load_details(self, give_up: float) -> None:
         """Fetch the names of commeo devices that were not seen before.
 
         If the server does not answer, the rest has to wait for the next update.
@@ -425,6 +429,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 continue
             if monotonic() < self._next_attempts.get(key, 0.0):
                 continue
+            await self._async_let_stops_pass(give_up)
             try:
                 details = await self.client.async_get_details(str(raw["adr"]))
             except SelveError as err:
@@ -651,6 +656,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             await asyncio.sleep(REPEAT_DELAY)
             if any(self._latest_commands[key] != this_command for key in keys):
                 # The repetition would undo a newer command
+                if is_superseded():
+                    raise SelveSupersededError(
+                        "a newer command has replaced it"
+                    ) from None
                 raise
             # Not the key, because it contains the radio address
             _LOGGER.debug(
@@ -692,11 +701,11 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         return remove
 
     @callback
-    def async_group_moved(self, group: SelveDevice, direction: int) -> None:
-        """Tell the members of a group that it moves, or stops with direction 0."""
+    def async_group_moved(self, group: SelveDevice, run_state: RunState) -> None:
+        """Tell the members of a group that it moves or stops."""
         for member in self.members_of(group):
             if (motor := self.motors.get(member.key)) is not None:
-                motor.async_group_moved(direction)
+                motor.async_group_moved(run_state)
 
     @callback
     def async_group_moved_to(self, group: SelveDevice, position: int) -> None:

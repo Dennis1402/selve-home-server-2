@@ -14,6 +14,8 @@ CONF_IMPORT_GROUPS: Final = "import_groups"
 CONF_INVERT_POSITION: Final = "invert_position"
 CONF_INVERT_SWITCH: Final = "invert_switch"
 CONF_IVEO_SWITCHES: Final = "iveo_switches"
+# Only a field of the form, it is not saved
+CONF_REMOVE_PASSWORD: Final = "remove_password"
 
 DEFAULT_SCAN_INTERVAL: Final = 15
 MIN_SCAN_INTERVAL: Final = 5

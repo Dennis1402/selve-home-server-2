@@ -39,11 +39,13 @@
         "description": "Your devices, entities and automations stay as they are.",
         "data": {
           "host": "Address",
-          "password": "Password"
+          "password": "Password",
+          "remove_password": "Remove the saved password"
         },
         "data_description": {
           "host": "IP address or host name of the Home Server",
-          "password": "Leave it empty to keep the saved password."
+          "password": "Leave it empty to keep the saved password.",
+          "remove_password": "Turn this on if the Home Server no longer asks for a password."
         }
       }
     },

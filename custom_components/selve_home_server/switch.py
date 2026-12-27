@@ -6,9 +6,10 @@ from collections.abc import Iterator
 from typing import Any
 
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
-from homeassistant.const import EntityCategory
+from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import CMD_AUTOMATIC, CMD_MANUAL, CMD_OFF, CMD_ON
 from .coordinator import SelveConfigEntry, SelveCoordinator
@@ -48,7 +49,7 @@ async def async_setup_entry(
     async_add_devices(entry, async_add_entities, create)
 
 
-class SelveSwitch(SelveEntity, SwitchEntity):
+class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
     """A plug, a switching actuator, or a group of them."""
 
     def __init__(self, coordinator: SelveCoordinator, device: SelveDevice) -> None:
@@ -62,20 +63,34 @@ class SelveSwitch(SelveEntity, SwitchEntity):
             self._attr_device_class = SwitchDeviceClass.SWITCH
         elif not device.is_group:
             self._attr_device_class = SwitchDeviceClass.OUTLET
-        self._assumed: bool | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the last state of an iveo switch, which nobody else knows."""
+        await super().async_added_to_hass()
+        if self.device.has_feedback or self.device_key in self._assumed:
+            return
+        last = await self.async_get_last_state()
+        if last is not None and last.state in (STATE_ON, STATE_OFF):
+            self._assumed[self.device_key] = last.state == STATE_ON
+
+    @property
+    def _assumed(self) -> dict[str, bool]:
+        return self.coordinator.assumed_switches
+
+    def _is_device_on(self, device: SelveDevice) -> bool | None:
+        return device.is_on if device.has_feedback else self._assumed.get(device.key)
 
     @property
     def is_on(self) -> bool | None:
         """Return True if the switch, or a member of the group, is on."""
         device = self.device
-        if not device.has_feedback:
-            return self._assumed
-        if not device.is_group:
-            return device.is_on
-        states = [member.is_on for member in self.coordinator.members_of(device)]
+        members = self.coordinator.members_of(device) if device.is_group else []
+        if not members:
+            return self._is_device_on(device)
+        states = [self._is_device_on(member) for member in members]
         if True in states:
             return True
-        return None if not states or None in states else False
+        return None if None in states else False
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
@@ -86,9 +101,15 @@ class SelveSwitch(SelveEntity, SwitchEntity):
         await self._async_switch(CMD_OFF, False)
 
     async def _async_switch(self, command: str, is_on: bool) -> None:
-        await self.coordinator.async_send_command(self.device, command, is_on=is_on)
-        self._assumed = is_on
-        self.async_write_ha_state()
+        device = self.device
+        await self.coordinator.async_send_command(device, command, is_on=is_on)
+        if device.has_feedback:
+            self.async_write_ha_state()
+            return
+        members = self.coordinator.members_of(device) if device.is_group else []
+        self._assumed.update(dict.fromkeys((d.key for d in (device, *members)), is_on))
+        # A group shows the state of its members, and the other way round
+        self.coordinator.async_update_listeners()
 
 
 class SelveAutomaticSwitch(SelveEntity, SwitchEntity):
