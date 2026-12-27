@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.5.2
+
+- New, livelier icon. Nothing else has changed.
+
 ## 1.5.1
 
 - Stop for a group is no longer lost if a command for one of its covers follows right away. In 1.5.0, the other covers of the group could go on moving.
