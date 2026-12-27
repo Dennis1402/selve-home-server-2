@@ -384,15 +384,20 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             else:
                 self._check_identity(info)
                 if self._info is not None:
-                    # A new name or firmware is shown without a reload
-                    dr.async_get(self.hass).async_update_device(
-                        self.hub_id,
-                        name=info.name,
-                        sw_version=info.firmware or self._info.firmware,
-                    )
+                    self._async_update_hub(info)
                 self._info = info
             self._info_expires = monotonic() + GATEWAY_INFO_INTERVAL
         return self._info
+
+    @callback
+    def _async_update_hub(self, info: GatewayInfo) -> None:
+        """Show a new name or firmware of the server without a reload."""
+        registry = dr.async_get(self.hass)
+        # Without a name, there is only a substitute
+        if info.raw.get("name"):
+            registry.async_update_device(self.hub_id, name=info.name)
+        if info.firmware:
+            registry.async_update_device(self.hub_id, sw_version=info.firmware)
 
     def _check_identity(self, info: GatewayInfo) -> None:
         """Refuse another server, which may have got the address of this one."""

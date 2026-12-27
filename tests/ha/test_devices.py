@@ -497,10 +497,11 @@ async def test_update_of_the_server(
     await refresh(hass, entry)
     assert server() == ("Zuhause", "1.14.1")
     # An answer without these values changes nothing
-    del gateway.info["msv"]
-    entry.runtime_data._info_expires = 0
-    await refresh(hass, entry)
-    assert server() == ("Zuhause", "1.14.1")
+    del gateway.info["msv"], gateway.info["name"]
+    for _ in range(2):
+        entry.runtime_data._info_expires = 0
+        await refresh(hass, entry)
+        assert server() == ("Zuhause", "1.14.1")
 
 
 @pytest.mark.parametrize("answer", ["error", "nothing"])
