@@ -137,14 +137,27 @@ class SelveBaseCover(SelveEntity, CoverEntity):
         if device.position is not None:
             return self._convert(device.position)
         estimate = self.coordinator.estimator(device.key).position(monotonic())
-        return None if estimate is None else round(estimate)
+        if estimate is None:
+            return None
+        return round(estimate if self._counts_like(device) else 100 - estimate)
 
     def _direction_of(self, device: SelveDevice) -> int:
         """Return the reported direction of a device."""
-        if not device.run_state:
+        return self._direction_for(device.run_state)
+
+    def _direction_for(self, run_state: RunState | None) -> int:
+        """Return the direction of a movement."""
+        if not run_state:
             return 0
-        is_up = device.run_state is RunState.MOVING_UP
+        is_up = run_state is RunState.MOVING_UP
         return OPENING if is_up != self._is_awning else CLOSING
+
+    def _counts_like(self, device: SelveDevice) -> bool:
+        """Return False for an awning in a group that also has other covers.
+
+        Such a group counts like a shutter, but the estimate of the awning does not.
+        """
+        return device.is_awning == self._is_awning
 
     def _movement(self, direction: int) -> tuple[str, RunState]:
         """Return command and expected movement for a direction."""
@@ -641,8 +654,9 @@ class SelveCover(SelveBaseCover):
             self.coordinator.async_store_travel(device.key, position=position)
 
     @callback
-    def async_group_moved(self, direction: int) -> None:
+    def async_group_moved(self, run_state: RunState) -> None:
         """Track a movement that a group has started or stopped."""
+        direction = self._direction_for(run_state)
         self.async_cancel_plans()
         self._last_command = monotonic()
         self._count_command()
@@ -804,10 +818,13 @@ class SelveCoverGroup(SelveBaseCover):
     @property
     def _directions(self) -> set[int]:
         return {
-            self._direction_of(member)
-            or self.coordinator.estimator(member.key).direction
+            self._direction_of(member) or self._estimated_direction_of(member)
             for member in self._members
         }
+
+    def _estimated_direction_of(self, member: SelveDevice) -> int:
+        direction = self.coordinator.estimator(member.key).direction
+        return direction if self._counts_like(member) else -direction
 
     def _is_member_closed(self, member: SelveDevice) -> bool | None:
         if (position := self._position_of(member)) is not None:
@@ -827,7 +844,7 @@ class SelveCoverGroup(SelveBaseCover):
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop all members."""
         await self.coordinator.async_send_command(self.device, CMD_STOP)
-        self.coordinator.async_group_moved(self.device, 0)
+        self.coordinator.async_group_moved(self.device, RunState.STOPPED)
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move all members to a position."""
@@ -837,7 +854,7 @@ class SelveCoverGroup(SelveBaseCover):
         self.async_write_ha_state()
 
     async def _async_run(self, direction: int) -> None:
-        command, _ = self._movement(direction)
+        command, run_state = self._movement(direction)
         await self.coordinator.async_send_command(self.device, command)
-        self.coordinator.async_group_moved(self.device, direction)
+        self.coordinator.async_group_moved(self.device, run_state)
         self.async_write_ha_state()

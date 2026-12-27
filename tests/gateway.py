@@ -132,6 +132,10 @@ class Gateway:
         self.new_format = False
         """Answer like firmware 1.14.1, as reported in issue 4."""
         self.mode: str | None = None
+        self.password: str | None = PASSWORD
+        """Without one, the server does not ask for it."""
+        self.passwords: list[str | None] = []
+        """What was sent with each request."""
         self.reject_next = 0
         """Refuse this many commands, as reported in issue 4."""
         self.reject_code = "010000"
@@ -197,7 +201,8 @@ class Gateway:
             for _ in range(200):
                 await response.write(b" " * 65536)
             return response
-        if request.query.get("auth") != PASSWORD:
+        self.passwords.append(request.query.get("auth"))
+        if self.password is not None and request.query.get("auth") != self.password:
             return web.json_response({"XC_ERR": {"msg": "authentication failed"}})
         if self.mode == "echo":
             # An error that repeats the request and tries to forge a log line

@@ -153,6 +153,49 @@ async def test_reconfigure(hass: HomeAssistant, gateway: Gateway, setup: Setup) 
     assert entry.data == {"host": gateway.host, "password": PASSWORD}
 
 
+async def test_reconfigure_without_password(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A saved password can be removed, but not if the server still needs it."""
+    entry = await setup()
+    form = await entry.start_reconfigure_flow(hass)
+    result = await enter(hass, form, host=gateway.host, remove_password=True)
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert entry.data["password"] == PASSWORD
+    gateway.password = None
+    result = await enter(hass, form, host=gateway.host, remove_password=True)
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.data["password"] == ""
+    gateway.passwords.clear()
+    await entry.runtime_data.async_refresh()
+    assert gateway.passwords == [None]
+
+
+async def test_reconfigure_with_new_password(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """A new password counts, also if the old one is to be removed."""
+    entry = await setup()
+    form = await entry.start_reconfigure_flow(hass)
+    gateway.password = "new"
+    result = await enter(
+        hass, form, host=gateway.host, password="new", remove_password=True
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data["password"] == "new"
+
+
+async def test_reconfigure_has_no_password_to_remove(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """The form only offers to remove a password if there is one."""
+    gateway.password = None
+    entry = await setup(password="")
+    form = await entry.start_reconfigure_flow(hass)
+    assert "remove_password" not in form["data_schema"].schema
+
+
 async def test_reconfigure_to_another_server(
     hass: HomeAssistant, gateway: Gateway, setup: Setup
 ) -> None:

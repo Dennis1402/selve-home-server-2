@@ -285,6 +285,43 @@ async def test_group_position_of_calculated_members(
     assert [position_of(hass, c) for c in (*covers, group)] == [40, 40, 40]
 
 
+async def test_group_of_shutter_and_awning(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """With calculated positions, a mixed group shows the same as with reported ones.
+
+    It counts like a shutter. So it is open when everything is up, and an awning that
+    is up is closed.
+    """
+    shutter, awning = "cm_0000006d", "cm_0000006f"
+    del gateway.devices["03"]
+    gateway.devices["06"]["group"] = "10"
+    for sid in ("01", "06"):
+        gateway.devices[sid]["states"]["position"] = "100"
+    times = {"opening": 1.0, "closing": 1.0}
+    entry = await setup(
+        {shutter: {**times, "position": 0}, awning: {**times, "position": 100}},
+        options={"ignore_position": True},
+    )
+    covers = [entity_id("cover", key) for key in (COMMEO_GROUP, shutter, awning)]
+
+    def states() -> list[str]:
+        return [state_of(hass, cover).state for cover in covers]
+
+    assert states() == ["closed", "closed", "open"]
+    assert [position_of(hass, cover) for cover in covers] == [0, 0, 100]
+    await call(hass, "cover.open_cover", covers[0])
+    assert states() == ["opening", "opening", "closing"]
+    await asyncio.sleep(1.2)
+    gateway.arrive()
+    await refresh(hass, entry)
+    assert [position_of(hass, cover) for cover in covers] == [100, 100, 0]
+    await call(hass, "cover.set_cover_position", covers[0], position=40)
+    await asyncio.sleep(1.2)
+    assert gateway.commands == [("10", "moveUp", None), ("10", "moveTo", 60)]
+    assert [position_of(hass, cover) for cover in covers] == [40, 40, 60]
+
+
 async def test_failed_group_position_changes_nothing(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:

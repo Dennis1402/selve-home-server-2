@@ -9,7 +9,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import SelveClient, SelveHostError
-from .const import DOMAIN, MANUFACTURER, MODEL
+from .const import CONF_IMPORT_GROUPS, DOMAIN, MANUFACTURER, MODEL
 from .coordinator import SelveConfigEntry, SelveCoordinator, travel_store
 from .models import DeviceKind, SelveSystem
 from .push import async_listen_for_changes
@@ -23,6 +23,14 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.SWITCH,
 ]
+
+# Only covers that do not report their position have these entities
+TRAVEL_ENTITIES = (
+    (Platform.NUMBER, "opening_time"),
+    (Platform.NUMBER, "closing_time"),
+    (Platform.BUTTON, "learn_start"),
+    (Platform.BUTTON, "learn_finish"),
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bool:
@@ -55,6 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> boo
     coordinator.hub_id = hub.id
     entry.runtime_data = coordinator
     _async_remove_wrong_type(hass, entry)
+    _async_remove_unused(hass, entry)
 
     entry.async_on_unload(await async_listen_for_changes(hass, coordinator))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -80,6 +89,30 @@ def _async_remove_wrong_type(hass: HomeAssistant, entry: SelveConfigEntry) -> No
             is_switch = entity.domain == Platform.SWITCH
             if is_switch != (device.kind is DeviceKind.SWITCH):
                 registry.async_remove(entity.entity_id)
+
+
+@callback
+def _async_remove_unused(hass: HomeAssistant, entry: SelveConfigEntry) -> None:
+    """Remove leftovers after an option was changed.
+
+    Otherwise, they would stay behind as unavailable.
+    """
+    coordinator = entry.runtime_data
+    entities = er.async_get(hass)
+    for device in coordinator.data.devices.values():
+        if coordinator.needs_travel_times(device):
+            continue
+        for platform, key in TRAVEL_ENTITIES:
+            unique_id = f"{entry.unique_id}_{device.key}_{key}"
+            if found := entities.async_get_entity_id(platform, DOMAIN, unique_id):
+                entities.async_remove(found)
+    if entry.options.get(CONF_IMPORT_GROUPS, True):
+        return
+    devices = dr.async_get(hass)
+    prefix = f"{entry.unique_id}_group_"
+    for known in dr.async_entries_for_config_entry(devices, entry.entry_id):
+        if any(key.startswith(prefix) for _, key in known.identifiers):
+            devices.async_remove_device(known.id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bool:

@@ -2,6 +2,17 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.5.4
+
+- iveo plugs keep their last state after a restart of Home Assistant or a reload. Before, it was unknown.
+- A group of iveo plugs and its members now show the same state.
+- If a planned stop of an iveo cover comes closer during an update, the rest of the update now waits for it. Before, only the start of an update did, so a stop could be late.
+- If you turn off **Estimate positions** or **Import groups**, the entities and groups that are no longer needed are now removed. Before, they stayed behind as unavailable.
+- A saved password can now be removed with **Reconfigure**.
+- If a commeo command is rejected and you send a newer one before it is repeated, the message now says that it was replaced.
+- The device page of the Home Server now shows a new name or firmware within five minutes, without a reload. The firmware of a commeo device is now also shown if it arrives late.
+- A commeo group of shutters and awnings now shows the right position and state if positions are calculated.
+
 ## 1.5.3
 
 - The icon no longer has a chimney, and its signal symbol is dark gray.
