@@ -31,6 +31,10 @@ SLOW_ANSWER: Final = 3.0
 BUSY_SCAN_INTERVAL: Final = timedelta(seconds=10)
 # Seconds before a commeo command that was rejected is sent once more
 REPEAT_DELAY: Final = 2.0
+# The planned stop of an iveo motor is sent earlier by the time that the server took to
+# answer the start, because it needs about as long for the stop. This is the limit in
+# seconds. A busy server may have started the motor long after it got the command.
+MAX_STOP_LEAD: Final = 0.5
 # An update that would start less than this many seconds before the planned stop of an
 # iveo motor waits until the stop is sent. Otherwise, the stop would have to wait for
 # the answer.

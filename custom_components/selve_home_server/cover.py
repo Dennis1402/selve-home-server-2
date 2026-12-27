@@ -32,6 +32,7 @@ from .const import (
     CMD_UP,
     CONF_INVERT_POSITION,
     DOMAIN,
+    MAX_STOP_LEAD,
     MAX_TRAVEL_TIME,
     MIN_TRAVEL_TIME,
 )
@@ -60,7 +61,7 @@ TICK = timedelta(seconds=1)
 REPORT_GRACE = 10.0
 # A motor that stops this many seconds early has reached its target
 ARRIVAL_TOLERANCE = 3.0
-# A planned stop that is later than this many seconds has missed its target
+# A planned stop that is off by more than this many seconds has missed its target
 STOP_TOLERANCE = 0.1
 
 DEVICE_CLASSES = {
@@ -178,6 +179,8 @@ class SelveCover(SelveBaseCover):
         self._cancel_tick: CALLBACK_TYPE | None = None
         self._cancel_timed_stop: CALLBACK_TYPE | None = None
         self._plan_id = 0
+        # The planned stop is sent this many seconds before the motor is at its target
+        self._stop_lead = 0.0
         # The planned stop is on its way, or waits for the result of a newer command
         self._is_stop_open = False
         # The number of the planned stop while it is on its way
@@ -395,12 +398,13 @@ class SelveCover(SelveBaseCover):
     async def _async_run(self, direction: int, target: int | None = None) -> None:
         """Move to the end, or stop at the target after the calculated time."""
         command, run_state = self._movement(direction)
-        await self._async_send_instead(command, run_state=run_state)
+        answer_time = await self._async_send_instead(command, run_state=run_state)
         self._sent_direction = direction
         duration = self._start_estimate(direction, target)
         self._expect_arrival(_end_of(direction))
         if target is not None:
-            self._plan_stop(duration)
+            self._stop_lead = min(answer_time, MAX_STOP_LEAD)
+            self._plan_stop(max(0.0, duration - self._stop_lead))
 
     @callback
     def _plan_stop(self, delay: float, plan_id: int | None = None) -> None:
@@ -426,7 +430,7 @@ class SelveCover(SelveBaseCover):
         if not remaining:
             # The motor has already passed its target
             self._estimator.set_position(None)
-        self._plan_stop(remaining, self._plan_id)
+        self._plan_stop(max(0.0, remaining - self._stop_lead), self._plan_id)
 
     @callback
     def _cancel_planned_stop(self) -> bool:
@@ -438,8 +442,8 @@ class SelveCover(SelveBaseCover):
         self.coordinator.async_forget_stop(self.device_key, self._plan_id)
         return True
 
-    async def _async_send_instead(self, command: str, **expected: Any) -> None:
-        """Send a command that replaces a planned stop.
+    async def _async_send_instead(self, command: str, **expected: Any) -> float:
+        """Send a command that replaces a planned stop, and return the answer time.
 
         If it fails or is cancelled, the motor is still on its old way, and has to be
         stopped there. If there is an even newer command by then, that one takes care
@@ -450,13 +454,14 @@ class SelveCover(SelveBaseCover):
             self._is_stop_open = True
         this_command = self._count_command()
         try:
-            await self._async_deliver(command, **expected)
+            answer_time = await self._async_deliver(command, **expected)
         except (HomeAssistantError, asyncio.CancelledError):
             if self._is_stop_open and self._latest_command == this_command:
                 self._restore_planned_stop()
             raise
         # The old plans end only now, like a stop that was planned in the meantime
         self.async_cancel_plans()
+        return answer_time
 
     async def _async_send(
         self, command: str, value: int | None = None, **expected: Any
@@ -480,17 +485,18 @@ class SelveCover(SelveBaseCover):
         *,
         plan_id: int | None = None,
         **expected: Any,
-    ) -> None:
+    ) -> float:
         device = self.device
         if device.position is None:
             # The movement comes from the estimate, not from the server
             expected = {}
-        await self.coordinator.async_send_command(
+        answer_time = await self.coordinator.async_send_command(
             device, command, value, plan_id=plan_id, **expected
         )
         # If a failed command moves the motor anyway, the report of the server is
         # treated like a movement that was started elsewhere
         self._last_command = monotonic()
+        return answer_time
 
     async def _async_timed_stop(self, plan_id: int, _now: datetime) -> None:
         """Stop an iveo motor at its target."""

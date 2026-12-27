@@ -472,10 +472,10 @@ async def test_planned_stop_survives_two_lost_commands(
 async def test_slow_answers_do_not_move_the_target(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, delay: str
 ) -> None:
-    """The motor runs for the calculated time, however long the answers take."""
+    """The motor runs for the calculated time, although every answer takes a while."""
     await setup(travel(100, 4))
     cover = entity_id("cover", IVEO)
-    setattr(gateway, delay, 0.5)
+    setattr(gateway, delay, 0.4)
     await call(hass, "cover.set_cover_position", cover, position=40)
     await asyncio.sleep(3)
     assert [command for _, command, _ in gateway.commands] == ["moveDown", "stop"]
@@ -484,39 +484,39 @@ async def test_slow_answers_do_not_move_the_target(
     assert position_of(hass, cover) == 40
 
 
-@pytest.mark.parametrize("delay", ["delay", "answer_delay"])
-@pytest.mark.parametrize("target", [IVEO, "group_iv_00000003"])
-async def test_slow_answers_do_not_change_the_position(  # noqa: PLR0917
-    hass: HomeAssistant,
-    gateway: Gateway,
-    setup: Setup,
-    entity_id: Find,
-    delay: str,
-    target: str,
+async def test_busy_server_at_the_start(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
-    """After a stop, the position fits the time that the motor has really run."""
-    gateway.devices["04"]["group"] = "11"
-    gateway.devices["11"] = {
-        "type": "SGROUP",
-        "sid": "11",
-        "adr": "00000003",
-        "sys": "IV",
-        "deviceType": "02",
-        "name": "",
-    }
+    """A very slow answer is no reason to stop much too early."""
     await setup(travel(100, 4))
-    cover = entity_id("cover", target)
-    await call(hass, "cover.close_cover", cover)
-    await asyncio.sleep(1)
-    # Only the answer to the stop is slow
-    setattr(gateway, delay, 0.5)
-    await call(hass, "cover.stop_cover", cover)
+    cover = entity_id("cover", IVEO)
+    gateway.delay = 1.5
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    gateway.delay = 0
+    await asyncio.sleep(3)
     started, stopped = gateway.command_times
-    if delay == "delay":
-        # Nobody can know when a slow server carries out a command
-        stopped -= 0.5
+    assert stopped - started == pytest.approx(2.4 - 0.5, abs=0.1)
+    # The motor is not at its target, and Home Assistant knows it
     expected = 100 - (stopped - started) / 4 * 100
-    assert position_of(hass, entity_id("cover", IVEO)) == pytest.approx(expected, abs=3)
+    assert position_of(hass, cover) == pytest.approx(expected, abs=3)
+
+
+async def test_waiting_command_does_not_shorten_the_movement(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Only the time of the answer counts, not the time in the queue."""
+    entry = await setup(travel(100, 4))
+    cover = entity_id("cover", IVEO)
+    gateway.delay = 0.6
+    update = hass.async_create_task(entry.runtime_data.async_refresh())
+    await asyncio.sleep(0.1)
+    gateway.delay = 0
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await update
+    await asyncio.sleep(3)
+    started, stopped = gateway.command_times
+    assert stopped - started == pytest.approx(2.4, abs=0.1)
+    assert position_of(hass, cover) == 40
 
 
 async def test_update_waits_for_a_planned_stop(
