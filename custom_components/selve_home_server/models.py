@@ -97,6 +97,8 @@ NO_FLAGS = DeviceFlags(0)
 
 # Limits for texts of the server, which end up in names, messages and the log
 MAX_TEXT = 100
+# No value of the API gets near this
+MAX_NUMBER = 1e15
 # Last second of the year 9999, the end of what datetime can represent
 MAX_TIMESTAMP = 253402300799
 
@@ -228,6 +230,15 @@ def clean_text(value: Any, limit: int = MAX_TEXT) -> str:
     return "".join(c if c.isprintable() else " " for c in text).strip()[:limit]
 
 
+def is_usable_id(value: str) -> bool:
+    """Return True if an id of the server may become part of a registry.
+
+    Home Assistant saves all devices of all integrations in one file. It could not
+    write this file anymore with half of a surrogate pair in it, which JSON allows.
+    """
+    return 0 < len(value) <= MAX_TEXT and value.isprintable()
+
+
 def to_int(value: Any) -> int | None:
     """Convert a value of the API to int. ``"-"`` and garbage become None."""
     number = to_float(value)
@@ -242,14 +253,16 @@ def to_float(value: Any) -> float | None:
         number = float(str(value).strip().replace(",", "."))
     except ValueError:
         return None
-    # float() also accepts "nan" and "inf"
-    return number if abs(number) < float("inf") else None
+    # float() also accepts "nan" and "inf". And a huge number can become infinite when
+    # it is converted to another unit, which Home Assistant refuses with an error.
+    return number if abs(number) < MAX_NUMBER else None
 
 
 def parse_flags(value: Any) -> int:
     """Convert the hexadecimal flags string, such as ``"0050"``."""
     try:
-        return int(str(value).strip(), 16)
+        # A negative number has all higher bits set, and with them all alarms
+        return max(0, int(str(value).strip(), 16))
     except ValueError:
         return 0
 
@@ -289,7 +302,7 @@ def device_key(raw: Mapping[str, Any]) -> str | None:
     """
     kind = str(raw.get("type", "")).upper()
     address = str(raw.get("adr", "")).strip().lower()
-    if not address:
+    if not is_usable_id(address):
         return None
     if kind == "SGROUP":
         return f"group_{str(raw.get('sys', '')).lower()}_{address}"
@@ -323,7 +336,8 @@ def parse_gateway_info(raw: Mapping[str, Any]) -> GatewayInfo | None:
     unique_id = (
         ":".join(mac[i : i + 2] for i in range(0, 12, 2)) if len(mac) == 12 else None
     )
-    if not (identity := unique_id or str(raw.get("sid") or "").strip()):
+    identity = unique_id or str(raw.get("sid") or "").strip()
+    if not is_usable_id(identity):
         return None
     started = to_int(raw.get("start"))
     return GatewayInfo(
@@ -352,7 +366,7 @@ def parse_states(
     for raw in entries:
         if not isinstance(raw, Mapping) or raw.get("sid") in (None, ""):
             continue
-        if (key := device_key(raw)) is None:
+        if (key := device_key(raw)) is None or not is_usable_id(str(raw["sid"])):
             continue
         info = details.get(key, DeviceDetails())
         kind = str(raw["type"]).upper()

@@ -216,7 +216,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bo
     """Unload a config entry."""
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-    await entry.runtime_data.async_save_now()
+    await entry.runtime_data.async_close_storage()
     if entry.disabled_by is not None:
         # Nobody can turn on the option now. But a message that the user has ignored is
         # invisible anyway, and must not come back later.

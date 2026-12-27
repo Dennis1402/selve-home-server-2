@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from math import isnan
 
 from homeassistant.components.number import (
     NumberDeviceClass,
@@ -68,7 +69,8 @@ class SelveTravelTime(SelveEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Save the travel time."""
-        if value < 0 or 0 < value < MIN_TRAVEL_TIME:
+        # Written this way, it also refuses "nan", which Home Assistant lets pass
+        if not (value == 0 or value >= MIN_TRAVEL_TIME):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="travel_time_too_short",
@@ -111,6 +113,11 @@ class SelveSavedPosition(SelveEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Save the position without going there first."""
+        if isnan(value):
+            # Home Assistant lets it pass
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="position_unknown"
+            )
         await self.coordinator.async_save_position(
             self.device_key, self._slot, round(value)
         )

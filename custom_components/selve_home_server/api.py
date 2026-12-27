@@ -13,7 +13,6 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import quote, quote_plus
 
 import aiohttp
 
@@ -34,6 +33,18 @@ REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
 # A Home Server with many devices sends less than a tenth of this
 MAX_RESPONSE_SIZE = 1024 * 1024
 MAX_PORT = 65535
+# The ids of devices and groups have two hexadecimal digits, so this is plenty, also
+# with tasks and devices of other systems. Each device gets about a dozen entities.
+MAX_ENTRIES = 1024
+
+# Python has codecs that take half a minute for an answer of the maximum size, such as
+# "punycode". So the server cannot choose any other than these.
+CHARSETS = frozenset(
+    {
+        *("utf-8", "utf8", "utf-8-sig", "utf-16", "ascii", "us-ascii"),
+        *("iso-8859-1", "latin-1", "iso-8859-15", "windows-1252"),
+    }
+)
 
 # Sending these twice would move the motor twice
 NOT_REPEATABLE = frozenset({CMD_STEP_UP, CMD_STEP_DOWN})
@@ -246,10 +257,37 @@ async def _async_read(response: aiohttp.ClientResponse) -> str:
         if len(data) > MAX_RESPONSE_SIZE:
             response.close()
             raise SelveResponseError("the answer is too large")
-    try:
-        return data.decode(response.charset or "utf-8", errors="replace")
-    except LookupError:
-        return data.decode("utf-8", errors="replace")
+    charset = (response.charset or "").lower()
+    return data.decode(charset if charset in CHARSETS else "utf-8", errors="replace")
+
+
+def _secret_pattern(secret: str) -> re.Pattern[str]:
+    """Return a pattern that finds a secret in every form a server may repeat it.
+
+    Each character can be plain, or escaped as in a URL or in JSON. Which ones are
+    escaped differs between libraries, so a fixed list of forms would miss some.
+    """
+    pattern = ""
+    # The ends of a text of the server are stripped
+    for char in re.sub(r"\\+", r"\\", secret.strip() or secret):
+        in_url = "".join(f"%{byte:02X}" for byte in char.encode(errors="replace"))
+        if char == "\\":
+            # Several in a row are one here, because each level of JSON doubles them.
+            # The limits keep the search fast, whatever the server sends.
+            pattern += rf"(?:\\|{in_url}){{1,16}}"
+            continue
+        forms = {char, in_url}
+        if char == " ":
+            forms.add("+")
+        if not char.isprintable():
+            # See clean_text
+            forms.add(" ")
+        choices = [re.escape(form) for form in sorted(forms)]
+        in_json = json.dumps(char)[1:-1]
+        if in_json != char:
+            choices.append(re.escape(in_json).replace(r"\\", r"\\{1,4}"))
+        pattern += f"(?:{'|'.join(choices)})"
+    return re.compile(pattern, re.IGNORECASE)
 
 
 class SelveClient:
@@ -268,6 +306,7 @@ class SelveClient:
         self.host = normalize_host(host)
         self._session = session
         self._password = password or None
+        self._secret = _secret_pattern(password) if password else None
         self._lock = PriorityLock()
 
     async def async_get_info(self) -> GatewayInfo:
@@ -292,6 +331,8 @@ class SelveClient:
             return []
         if not isinstance(payload, list):
             raise SelveResponseError("the device list has an unexpected format")
+        if len(payload) > MAX_ENTRIES:
+            raise SelveResponseError("the device list is too long")
         return payload
 
     async def async_get_details(self, address: str) -> DeviceDetails:
@@ -422,12 +463,7 @@ class SelveClient:
 
     def _redact(self, message: str) -> str:
         """Remove the password, also in the forms that a URL or JSON gives it."""
-        if (secret := self._password) is None:
-            return message
-        forms = {secret, quote(secret), quote_plus(secret), json.dumps(secret)[1:-1]}
-        for form in sorted(forms, key=len, reverse=True):
-            message = message.replace(form, "***")
-        return message
+        return message if self._secret is None else self._secret.sub("***", message)
 
 
 def _was_dropped(err: Exception) -> bool:

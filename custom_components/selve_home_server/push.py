@@ -122,13 +122,22 @@ async def async_listen_for_changes(
         return stop
 
     for port, group in ((MULTICAST_PORT, MULTICAST_GROUP), (BROADCAST_PORT, None)):
+        sock: socket.socket | None = None
         try:
+            sock = _create_socket(port, group)
             transport, _ = await hass.loop.create_datagram_endpoint(
-                lambda: _ChangeProtocol(address, refresh),
-                sock=_create_socket(port, group),
+                lambda: _ChangeProtocol(address, refresh), sock=sock
             )
         except OSError as err:
+            if sock is not None:
+                sock.close()
             _LOGGER.debug("Change notices on UDP port %s are off: %s", port, err)
+        except asyncio.CancelledError:
+            # The caller never gets the function that closes them
+            if sock is not None:
+                sock.close()
+            stop()
+            raise
         else:
             transports.append(transport)
     return stop

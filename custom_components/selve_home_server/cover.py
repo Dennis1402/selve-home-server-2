@@ -195,6 +195,8 @@ class SelveCover(SelveBaseCover):
         self._cancel_learning_timeout: CALLBACK_TYPE | None = None
         # While a learning run is about to start, or its time is written
         self._is_learning_busy = False
+        # A command can get its answer after this. Then nobody follows the movement.
+        self._is_removed = False
         is_configured = coordinator.travel_times(device.key).configured
         if device.has_feedback and (device.position is not None or not is_configured):
             # The saved position is outdated, unless all movements are calculated
@@ -204,6 +206,8 @@ class SelveCover(SelveBaseCover):
     async def async_added_to_hass(self) -> None:
         """Let groups and buttons reach this cover."""
         await super().async_added_to_hass()
+        # Some versions remove a renamed entity, and add the same object again
+        self._is_removed = False
         self.async_on_remove(
             self.coordinator.async_register_motor(self.device_key, self)
         )
@@ -290,6 +294,8 @@ class SelveCover(SelveBaseCover):
             await self._async_send_instead(self._movement(direction)[0])
         finally:
             self._is_learning_busy = False
+        if self._is_removed:
+            return
         self._sent_direction = direction
         self._learning_started = monotonic()
         self._learning_direction = direction
@@ -379,6 +385,8 @@ class SelveCover(SelveBaseCover):
         if self.device.has_feedback:
             expected = {"run_state": self._movement(direction)[1]} if direction else {}
             await self._async_send(CMD_MOVE_TO, self._convert(target), **expected)
+            if self._is_removed:
+                return
             # If the command fails, the motor is still on its old way
             self.async_cancel_plans()
             self._sent_direction = direction or None
@@ -439,6 +447,8 @@ class SelveCover(SelveBaseCover):
         """Move to the end, or stop at the target after the calculated time."""
         command, run_state = self._movement(direction)
         answer_time = await self._async_send_instead(command, run_state=run_state)
+        if self._is_removed:
+            return
         self._sent_direction = direction
         duration = self._start_estimate(direction, target)
         self._expect_arrival(_end_of(direction))
@@ -792,8 +802,15 @@ class SelveCover(SelveBaseCover):
 
     async def async_will_remove_from_hass(self) -> None:
         """Cancel timers."""
-        if self._cancel_timed_stop is not None or self._is_stop_open:
-            # Nobody will stop the motor anymore, so its position is unknown
+        self._is_removed = True
+        is_command_open = (
+            self.device.position is None
+            and self.coordinator.travel_times(self.device_key).configured
+            and self.coordinator.has_open_movement(self.device_key)
+        )
+        if self._cancel_timed_stop is not None or self._is_stop_open or is_command_open:
+            # Nobody will stop the motor anymore, or notice that it starts, so its
+            # position is unknown
             self.async_cancel_plans()
             self._forget_position()
         elif self._estimator.direction:

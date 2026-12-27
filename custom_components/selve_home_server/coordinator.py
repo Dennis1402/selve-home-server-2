@@ -264,6 +264,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # Counts the changes, to notice one that arrives during a write
         self._travel_revision = 0
         self._saved_revision = 0
+        # After unloading, the file belongs to the next coordinator, or is deleted
+        self._is_storage_closed = False
         self._estimators: dict[str, TravelEstimator] = {}
         self.motors: dict[str, Motor] = {}
         self._motors_notice: asyncio.Handle | None = None
@@ -659,8 +661,15 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._group_names.pop(key, None)
 
     async def async_fetch_now(self) -> None:
-        """Fetch the state, and raise an error if the last one had to stay."""
-        await self.async_refresh()
+        """Fetch the state, and raise an error if the last one had to stay.
+
+        If the caller is cancelled, for example a script that starts again, the update
+        goes on. A cancelled one would count as failed, and make all entities
+        unavailable until the next one.
+        """
+        await asyncio.shield(
+            self.hass.async_create_task(self.async_refresh(), f"{DOMAIN} fetch now")
+        )
         if (err := self._last_error) is not None:
             is_offline = isinstance(err, SelveConnectionError)
             raise HomeAssistantError(
@@ -869,6 +878,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 # this command asks only after this.
                 self._latest_sent.update(before)
                 raise
+            except asyncio.CancelledError:
+                if before:
+                    self._async_lose_track(targets)
+                raise
             return monotonic() - sent
 
         try:
@@ -891,6 +904,17 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 device.sid,
             )
         return await send()
+
+    @callback
+    def _async_lose_track(self, targets: list[SelveDevice]) -> None:
+        """Forget where iveo motors are after a command was cancelled on its way.
+
+        The server may have got it. But nobody follows the movement, and these motors
+        do not report it.
+        """
+        for target in targets:
+            if not target.has_feedback and self.travel_times(target.key).configured:
+                self.async_forget_position(target.key)
 
     def travel_times(self, key: str) -> TravelTimes:
         """Return the travel times that were measured or entered for a cover."""
@@ -990,6 +1014,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         If this fails, the old values stay, also for the next update.
         """
         async with self._store_lock:
+            if self._is_storage_closed:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="storage_failed"
+                )
             revision = self._travel_revision
             is_written = False
             try:
@@ -1018,6 +1046,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     @callback
     def _async_save_later(self) -> None:
+        if self._is_storage_closed:
+            return
         self._travel_revision += 1
         self._store.async_delay_save(lambda: self._travel, 5)
 
@@ -1031,6 +1061,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             with contextlib.suppress(HomeAssistantError):
                 await self._async_write(self._travel)
                 self._saved_revision = revision
+
+    async def async_close_storage(self) -> None:
+        """Write what is still waiting, and nothing after that.
+
+        A command can get its answer after its entry was unloaded. What it saves then
+        would replace newer values, or bring back the file of a deleted entry.
+        """
+        # Before the write, so that nothing is scheduled in the meantime
+        self._is_storage_closed = True
+        await self.async_save_now()
 
     async def _async_write(self, data: dict[str, dict[str, float | None]]) -> None:
         """Write the storage, and raise an error if this fails."""
