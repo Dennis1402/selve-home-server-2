@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
@@ -144,7 +145,15 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: SelveConfigEntry, device_entry: dr.DeviceEntry
 ) -> bool:
     """Allow deleting devices that the Home Server no longer knows."""
+    if entry.state is not ConfigEntryState.LOADED:
+        # Without an answer of the server, nobody can tell which ones these are
+        return False
+    coordinator = entry.runtime_data
     current = {(DOMAIN, f"{entry.unique_id}")} | {
-        (DOMAIN, f"{entry.unique_id}_{key}") for key in entry.runtime_data.data.devices
+        (DOMAIN, f"{entry.unique_id}_{key}") for key in coordinator.data.devices
     }
-    return current.isdisjoint(device_entry.identifiers)
+    if not current.isdisjoint(device_entry.identifiers):
+        return False
+    for _, identifier in device_entry.identifiers:
+        coordinator.async_forget_device(identifier.removeprefix(f"{entry.unique_id}_"))
+    return True

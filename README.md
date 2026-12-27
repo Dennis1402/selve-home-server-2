@@ -59,6 +59,8 @@ The server does not provide names of iveo devices either. Rename them with the p
 
 iveo motors do not report a position. The integration can calculate it from the travel time and stop the motor at the right moment. For this, it needs **Opening time** and **Closing time** of each cover. Measure them with a learning run, or enter them on the device page. The position slider appears afterwards. 0 turns the calculation off again.
 
+An iveo group gets a position slider as well, as soon as the travel times of all its covers are known. Each cover is then started and stopped on its own, so they do not move at exactly the same time.
+
 ### Learning run
 
 You have to be able to see the cover.

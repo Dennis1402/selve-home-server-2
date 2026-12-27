@@ -16,7 +16,9 @@ from .coordinator import SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
 from .models import ActuatorProfile, DeviceFlags, DeviceKind, SelveDevice
 
-PARALLEL_UPDATES = 1
+# The client sends one command at a time. With a limit here, a newer command could not
+# replace an older one that still waits, and a rejected one would hold up the others.
+PARALLEL_UPDATES = 0
 
 # Selects the icon of actuators that are no plug
 TRANSLATION_KEYS = {

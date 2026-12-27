@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from time import monotonic
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -444,6 +445,55 @@ async def test_cancelled_command_is_not_sent(
     await asyncio.wait_for(call(hass, "cover.open_cover", cover), 2)
     await busy
     assert gateway.commands == [("01", "moveUp", None)]
+
+
+async def test_newer_switch_command_replaces_a_waiting_one(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A plug that is turned off right after "on" is never turned on."""
+    entry = await setup()
+    plug = entity_id("switch", "cm_007fe604")
+    busy = await keep_busy(hass, gateway, entry)
+    old = await start(hass, "switch.turn_on", plug)
+    await call(hass, "switch.turn_off", plug)
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await old
+    await busy
+    assert gateway.commands == [("02", "off", None)]
+
+
+async def test_rejected_switch_does_not_hold_up_the_others(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Another plug switches while a rejected command waits for its repetition."""
+    await setup()
+    gateway.reject_next = 1
+    with patch(f"{COORDINATOR}.REPEAT_DELAY", 0.3):
+        rejected = await start(
+            hass, "switch.turn_on", entity_id("switch", "cm_007fe604")
+        )
+        await asyncio.sleep(0.1)
+        await call(hass, "switch.turn_off", entity_id("switch", "cm_00000071"))
+        await rejected
+    assert gateway.commands == [("08", "off", None), ("02", "on", None)]
+
+
+async def test_update_before_a_waiting_command_is_not_lost(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The expected movement starts at the newest position, not at an older one."""
+    coordinator = (await setup()).runtime_data
+    cover = entity_id("cover", LEFT)
+    assert position_of(hass, cover) == 100
+    gateway.devices["01"]["states"]["position"] = "60"
+    gateway.delay = 0.1
+    update = hass.async_create_task(coordinator.async_refresh())
+    await asyncio.sleep(0.02)
+    with patch.object(coordinator, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+    await update
+    assert state_of(hass, cover).state == "closing"
+    assert position_of(hass, cover) == 40
 
 
 async def test_planned_stop_survives_two_lost_commands(

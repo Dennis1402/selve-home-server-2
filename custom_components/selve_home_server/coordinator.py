@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 import contextlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from itertools import count
 import logging
@@ -112,6 +112,15 @@ class SelveData:
     devices: dict[str, SelveDevice]
 
 
+@dataclass(slots=True)
+class AddedDevice:
+    """What a platform has already added for a device."""
+
+    values: frozenset[str] = frozenset()
+    """Names of the sensor values that were known by then."""
+    unique_ids: set[str | None] = field(default_factory=set)
+
+
 class Motor(Protocol):
     """What the coordinator and other entities need from a cover."""
 
@@ -210,6 +219,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._estimators: dict[str, TravelEstimator] = {}
         self.motors: dict[str, Motor] = {}
         self._motors_notice: asyncio.Handle | None = None
+        self._group_updates: dict[str, CALLBACK_TYPE] = {}
+        # What each platform has added, by the key of the device
+        self.added_devices: list[dict[str, AddedDevice]] = []
         # What iveo switches were told last, because they report nothing
         self.assumed_switches: dict[str, bool] = {}
 
@@ -545,6 +557,39 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             and group.sid in device.group_sids
         ]
 
+    @callback
+    def async_register_group(self, key: str, update: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Call a function when a member of a group moves, until it is removed."""
+        self._group_updates[key] = update
+
+        @callback
+        def remove() -> None:
+            self._group_updates.pop(key, None)
+
+        return remove
+
+    @callback
+    def async_update_groups_of(self, member: SelveDevice) -> None:
+        """Let the groups of a cover show its calculated movement.
+
+        The server does not report it, so there is no update that would do this.
+        """
+        for key, update in self._group_updates.items():
+            group = self.data.devices.get(key)
+            if group is not None and member in self.members_of(group):
+                update()
+
+    @callback
+    def async_forget_device(self, key: str) -> None:
+        """Forget a device that was deleted, so that it can be added again."""
+        for added in self.added_devices:
+            added.pop(key, None)
+        # It may come back with another name
+        self._details.pop(key, None)
+        self._attempts.pop(key, None)
+        self._next_attempts.pop(key, None)
+        self._group_names.pop(key, None)
+
     async def async_fetch_now(self) -> None:
         """Fetch the state, and raise an error if the last one had to stay."""
         await self.async_refresh()
@@ -654,12 +699,16 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         else:
             # Before the refresh, so that it cannot overwrite newer data
             if expected:
+                # An update may have arrived while the command waited, so the device
+                # that was passed can be outdated
+                devices = self.data.devices
                 members = self.members_of(device) if device.is_group else []
                 changed = {
-                    target.key: replace(target, **expected)
+                    target.key: replace(devices[target.key], **expected)
                     for target in (device, *members)
+                    if target.key in devices
                 }
-                self.data = replace(self.data, devices={**self.data.devices, **changed})
+                self.data = replace(self.data, devices={**devices, **changed})
                 self.async_update_listeners()
         return answer_time
 

@@ -59,6 +59,8 @@ Auch Namen liefert der Home Server bei iveo nicht. Benenne die Geräte über den
 
 iveo Antriebe melden keine Position. Die Integration kann sie aus der Laufzeit berechnen und den Antrieb zur passenden Zeit stoppen. Dafür braucht sie bei jedem Rollladen **Laufzeit auf** und **Laufzeit zu**. Miss sie mit der Lernfahrt oder trage sie auf der Geräteseite ein. Danach erscheint der Positionsregler. Mit 0 schaltest du die Berechnung wieder ab.
 
+Auch eine iveo Gruppe bekommt einen Positionsregler, sobald die Laufzeiten aller ihrer Rollläden bekannt sind. Jeder Rollladen wird dann einzeln gestartet und gestoppt. Deshalb fahren sie nicht ganz gleichzeitig.
+
 ### Lernfahrt
 
 Damit misst du die Laufzeiten selbst. Du musst den Rollladen dabei sehen können.

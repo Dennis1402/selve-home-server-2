@@ -13,7 +13,10 @@ from aiohttp import web
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.selve_home_server import entity
+from custom_components.selve_home_server import (
+    async_remove_config_entry_device,
+    entity,
+)
 from custom_components.selve_home_server.const import DOMAIN
 from custom_components.selve_home_server.entity import MODELS, model_name
 from custom_components.selve_home_server.models import (
@@ -21,10 +24,11 @@ from custom_components.selve_home_server.models import (
     SelveDevice,
     SelveSystem,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from tests.gateway import MAC, Gateway, motor
+from tests.gateway import MAC, NAMES, Gateway, motor
 
 from .common import Find, Setup, call, position_of, refresh, state_of
 
@@ -306,6 +310,60 @@ async def test_new_and_missing_devices(
     gateway.devices["09"] = motor("09", "00000099", "5", "100")
     await refresh(hass, entry)
     assert state_of(hass, new).state == "closed"
+
+
+async def test_deleted_device_that_is_taught_in_again(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """All its entities come back without a reload, with a new name as well."""
+    entry = await setup()
+    registry, devices = er.async_get(hass), dr.async_get(hass)
+
+    def unique_ids(device_id: str) -> set[str]:
+        entities = er.async_entries_for_device(
+            registry, device_id, include_disabled_entities=True
+        )
+        return {entity.unique_id for entity in entities}
+
+    cover = registry.async_get(entity_id("cover", "cm_0000006d"))
+    assert cover is not None
+    assert cover.device_id is not None
+    before = unique_ids(cover.device_id)
+    device = devices.async_get(cover.device_id)
+    assert device is not None
+    # A device that the server still knows cannot be deleted
+    assert not await async_remove_config_entry_device(hass, entry, device)
+    missing = gateway.devices.pop("01")
+    await refresh(hass, entry)
+    assert await async_remove_config_entry_device(hass, entry, device)
+    devices.async_remove_device(device.id)
+    await hass.async_block_till_done()
+    assert hass.states.get(cover.entity_id) is None
+
+    gateway.devices["01"] = missing
+    with patch.dict(NAMES, {"0000006D": ("Neuer Name", "5", "11")}):
+        await refresh(hass, entry)
+    new = registry.async_get(entity_id("cover", "cm_0000006d"))
+    assert new is not None
+    assert new.device_id is not None
+    assert state_of(hass, new.entity_id).state == "open"
+    assert unique_ids(new.device_id) == before
+    device = devices.async_get(new.device_id)
+    assert device is not None
+    assert device.name == "Neuer Name"
+
+
+async def test_no_device_is_deleted_while_the_server_is_unknown(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup
+) -> None:
+    """If the server was offline at the start, nobody knows what it has."""
+    gateway.mode = "http_500"
+    entry = await setup()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{MAC}_cm_0000006d")}
+    )
+    assert not await async_remove_config_entry_device(hass, entry, device)
 
 
 async def test_iveo_type(

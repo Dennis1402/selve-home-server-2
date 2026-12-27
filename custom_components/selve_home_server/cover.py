@@ -35,7 +35,7 @@ from .const import (
     MAX_TRAVEL_TIME,
     MIN_TRAVEL_TIME,
 )
-from .coordinator import SelveConfigEntry, SelveCoordinator
+from .coordinator import Motor, SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
 from .models import (
     ActuatorProfile,
@@ -388,6 +388,13 @@ class SelveCover(SelveBaseCover):
         return OPENING if target > current else CLOSING
 
     @callback
+    def _show_state(self) -> None:
+        """Show the calculated movement, also in the groups of this cover."""
+        self.async_write_ha_state()
+        if self.device.group_sids:
+            self.coordinator.async_update_groups_of(self.device)
+
+    @callback
     def _track_move_to(self, direction: int, target: int) -> None:
         """Track a commeo motor, which finds its target by itself."""
         if direction:
@@ -564,14 +571,14 @@ class SelveCover(SelveBaseCover):
         self.coordinator.async_store_travel(self.device_key, position=end)
         if self._cancel_tick is None:
             self._cancel_tick = async_track_time_interval(self.hass, self._tick, TICK)
-        self.async_write_ha_state()
+        self._show_state()
         return duration
 
     @callback
     def _tick(self, _now: datetime) -> None:
         """Show the progress of a movement."""
         if self._estimator.remaining(monotonic()) > 0:
-            self.async_write_ha_state()
+            self._show_state()
         elif self._cancel_timed_stop is None and not self._is_stop_open:
             self._finish_estimate()
 
@@ -601,10 +608,7 @@ class SelveCover(SelveBaseCover):
             self.coordinator.async_store_travel(
                 self.device_key, position=self._estimator.position(monotonic())
             )
-        self.async_write_ha_state()
-        if self.device.group_sids:
-            # The state of a group follows from its members
-            self.coordinator.async_update_listeners()
+        self._show_state()
 
     @callback
     def _expect_arrival(self, destination: int) -> None:
@@ -783,12 +787,42 @@ class SelveCoverGroup(SelveBaseCover):
         if len(classes) == 1:
             self._attr_device_class = classes.pop()
         self._attr_assumed_state = not device.has_feedback
-        if device.has_feedback:
-            self._attr_supported_features |= CoverEntityFeature.SET_POSITION
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the calculated movements of the members."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.async_register_group(
+                self.device_key, self.async_write_ha_state
+            )
+        )
+
+    @property
+    def supported_features(self) -> CoverEntityFeature:
+        """Return the features. iveo needs the travel times of all members."""
+        features = self._attr_supported_features
+        if self.device.has_feedback or self._positionable_motors:
+            features |= CoverEntityFeature.SET_POSITION
+        return features
 
     @property
     def _members(self) -> list[SelveDevice]:
         return self.coordinator.members_of(self.device)
+
+    @property
+    def _positionable_motors(self) -> list[Motor]:
+        """Return the covers of all members, or nothing if one cannot be stopped.
+
+        This is the case without travel times, or if the cover is disabled.
+        """
+        members = self._members
+        found = [
+            motor
+            for member in members
+            if self.coordinator.manages_positions(member)
+            and (motor := self.coordinator.motors.get(member.key)) is not None
+        ]
+        return found if len(found) == len(members) else []
 
     @property
     def _is_awning(self) -> bool:
@@ -855,10 +889,35 @@ class SelveCoverGroup(SelveBaseCover):
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move all members to a position."""
-        position = self._convert(kwargs[ATTR_POSITION])
-        await self.coordinator.async_send_command(self.device, CMD_MOVE_TO, position)
-        self.coordinator.async_group_moved_to(self.device, position)
-        self.async_write_ha_state()
+        target: int = kwargs[ATTR_POSITION]
+        if self.device.has_feedback:
+            position = self._convert(target)
+            await self.coordinator.async_send_command(
+                self.device, CMD_MOVE_TO, position
+            )
+            self.coordinator.async_group_moved_to(self.device, position)
+            self.async_write_ha_state()
+        elif target in (0, 100):
+            await self._async_run(OPENING if target else CLOSING)
+        else:
+            await self._async_move_members(target)
+
+    async def _async_move_members(self, target: int) -> None:
+        """Move each iveo motor on its own, because each needs its own stop."""
+        motors = self._positionable_motors
+        if not motors or any(motor.current_cover_position is None for motor in motors):
+            # Before the first command, so that not only some of them move
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="position_unknown"
+            )
+        results = await asyncio.gather(
+            *(motor.async_set_cover_position(position=target) for motor in motors),
+            return_exceptions=True,
+        )
+        # The others still go to their target, so an error waits until all have started
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def _async_run(self, direction: int) -> None:
         command, run_state = self._movement(direction)

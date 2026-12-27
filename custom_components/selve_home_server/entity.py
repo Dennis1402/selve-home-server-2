@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MANUFACTURER
-from .coordinator import SelveConfigEntry, SelveCoordinator
+from .coordinator import AddedDevice, SelveConfigEntry, SelveCoordinator
 from .models import ActuatorProfile, DeviceKind, SelveDevice, SelveSystem
 
 _PROFILE_KEYS: dict[int | None, str] = {
@@ -71,8 +71,9 @@ def async_add_devices(
 ) -> None:
     """Add entities for all devices, now and when new ones are taught in."""
     coordinator = entry.runtime_data
-    known: dict[str, frozenset[str]] = {}
-    added: set[str | None] = set()
+    added: dict[str, AddedDevice] = {}
+    # The coordinator removes a device from it that the user has deleted
+    coordinator.added_devices.append(added)
 
     @callback
     def add_new() -> None:
@@ -80,13 +81,17 @@ def async_add_devices(
         for key, device in coordinator.data.devices.items():
             # A sensor without contact has no values at first
             values = device.readings.available if device.readings else frozenset()
-            if key in known and values <= known[key]:
+            if key in added and values <= added[key].values:
                 continue
-            known[key] = values | known.get(key, frozenset())
-            entities += [
-                e for e in create(coordinator, device) if e.unique_id not in added
+            known = added.setdefault(key, AddedDevice())
+            known.values |= values
+            new = [
+                entity
+                for entity in create(coordinator, device)
+                if entity.unique_id not in known.unique_ids
             ]
-            added.update(entity.unique_id for entity in entities)
+            known.unique_ids.update(entity.unique_id for entity in new)
+            entities += new
         if entities:
             async_add_entities(entities)
 
