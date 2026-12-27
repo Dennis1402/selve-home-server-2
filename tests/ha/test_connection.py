@@ -95,6 +95,39 @@ async def test_interruption_gets_too_long(
         assert state_of(hass, cover).state == "open"
 
 
+async def test_empty_list_of_devices(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A server that has forgotten all devices for a moment is not believed."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    devices, gateway.devices = gateway.devices, {}
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+    gateway.devices = devices
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+
+
+@pytest.mark.usefixtures("no_gap")
+async def test_list_of_devices_stays_empty(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If it takes longer, the devices are unavailable, and come back later."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    devices, gateway.devices = gateway.devices, {}
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "unavailable"
+    # A reload is possible, also without any device
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    gateway.devices = devices
+    await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+
+
 async def test_command_during_short_interruption(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
@@ -365,6 +398,47 @@ async def test_newer_command_wins(  # noqa: PLR0917
         await old
     assert error.value.translation_key == message
     assert gateway.commands == [("01", "movetoP1", None)]
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("key", "sid"), [("cm_0000006d", "01"), ("group_cm_00000002", "10")]
+)
+async def test_other_kind_of_command_does_not_matter(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    sid: str,
+) -> None:
+    """The automatic mode has nothing to do with a movement that is repeated."""
+    await setup()
+    gateway.reject_next = 1
+    old = hass.async_create_task(
+        call(hass, "cover.close_cover", entity_id("cover", key))
+    )
+    await asyncio.sleep(0.1)
+    automatic = entity_id("switch", "cm_0000006d_automatic")
+    await call(hass, "switch.turn_off", automatic)
+    await old
+    assert gateway.commands == [("01", "manu", None), (sid, "moveDown", None)]
+
+
+@pytest.mark.usefixtures("quick")
+async def test_step_ends_the_repetition(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A repeated movement would undo a step that was sent in the meantime."""
+    await setup()
+    blind = entity_id("cover", "cm_00000070")
+    gateway.reject_next = 1
+    old = hass.async_create_task(call(hass, "cover.close_cover", blind))
+    await asyncio.sleep(0.1)
+    await call(hass, "cover.open_cover_tilt", blind)
+    with pytest.raises(HomeAssistantError):
+        await old
+    assert gateway.commands == [("07", "stepUp", None)]
 
 
 @pytest.mark.usefixtures("quick")
