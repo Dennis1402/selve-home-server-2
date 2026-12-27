@@ -6,10 +6,55 @@ This module has no dependency on Home Assistant, so it can be tested on its own.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
+
+from .const import MAX_TRAVEL_TIME
 
 OPENING = 1
 CLOSING = -1
+
+# What the storage has for each cover, with the highest value that makes sense
+STORED_VALUES = {
+    "opening": MAX_TRAVEL_TIME,
+    "closing": MAX_TRAVEL_TIME,
+    "position": 100,
+    "saved_position_1": 100,
+    "saved_position_2": 100,
+    "motor_position_1": 100,
+    "motor_position_2": 100,
+}
+
+
+def clean_storage(raw: Any) -> dict[str, dict[str, float | None]]:
+    """Return only what is valid in a storage that may be damaged.
+
+    Values that an older version did not know are simply missing.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        key: _clean_entry(entry)
+        for key, entry in raw.items()
+        if isinstance(entry, Mapping)
+    }
+
+
+def _clean_entry(entry: Mapping[str, Any]) -> dict[str, float | None]:
+    cleaned: dict[str, float | None] = {}
+    for name, highest in STORED_VALUES.items():
+        if name not in entry:
+            continue
+        value = entry[name]
+        # True is a number for Python
+        is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if value is None or (is_number and 0 <= value <= highest):
+            cleaned[name] = value
+        elif name == "position":
+            # Without it, the cover would be taken to be at its reported end
+            cleaned[name] = None
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

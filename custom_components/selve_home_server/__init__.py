@@ -9,7 +9,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import SelveClient, SelveHostError
-from .const import CONF_IGNORE_POSITION, CONF_IMPORT_GROUPS, DOMAIN, MANUFACTURER, MODEL
+from .const import CONF_IMPORT_GROUPS, DOMAIN, MANUFACTURER, MODEL
 from .coordinator import SelveConfigEntry, SelveCoordinator, travel_store
 from .models import DeviceKind, SelveSystem
 from .push import async_listen_for_changes
@@ -66,6 +66,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> boo
         name=info.name,
         sw_version=info.firmware,
         hw_version=info.hardware,
+        # The client has already put an IPv6 address in brackets
+        configuration_url=f"http://{client.host}",
     )
     coordinator.hub_id = hub.id
     entry.runtime_data = coordinator
@@ -74,8 +76,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> boo
 
     entry.async_on_unload(await async_listen_for_changes(hass, coordinator))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Buttons are added before the covers that they depend on
-    coordinator.async_update_listeners()
     return True
 
 
@@ -109,11 +109,11 @@ def _async_remove_unused(hass: HomeAssistant, entry: SelveConfigEntry) -> None:
     coordinator = entry.runtime_data
     entities = er.async_get(hass)
     for device in coordinator.data.devices.values():
-        unused: tuple[tuple[Platform, str], ...] = ()
-        if not coordinator.needs_travel_times(device):
-            unused = TRAVEL_ENTITIES
-        elif entry.options.get(CONF_IGNORE_POSITION, False):
-            unused = MOTOR_ENTITIES
+        unused = (
+            MOTOR_ENTITIES
+            if coordinator.needs_travel_times(device)
+            else TRAVEL_ENTITIES
+        )
         for platform, key in unused:
             unique_id = f"{entry.unique_id}_{device.key}_{key}"
             if found := entities.async_get_entity_id(platform, DOMAIN, unique_id):

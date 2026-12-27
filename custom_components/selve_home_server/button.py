@@ -166,17 +166,38 @@ class SelveButton(SelveEntity, ButtonEntity):
         if slot is not None and self.coordinator.manages_positions(device):
             await self._async_use_own_position(slot)
             return
+        moves = self.entity_description.moves
+        to_note: int | None = None
+        if slot is not None and not moves and device.has_feedback:
+            # Before the command. Otherwise, the motor would replace its position, and
+            # nobody could tell where the new one is.
+            to_note = self._check_place(slot, device.position)
         await self.coordinator.async_send_command(
             device, self.entity_description.command
         )
-        if not self.entity_description.moves:
-            if slot is not None:
-                # While it moves, the reported position is already outdated
-                position = None if device.run_state else device.position
-                self.coordinator.async_note_motor_position(device.key, slot, position)
-        elif device.position is None:
+        if slot is not None and to_note is not None:
+            await self.coordinator.async_note_motor_position(device.key, slot, to_note)
+        elif moves and device.position is None:
             # Where the motor stops is only known to the motor
             self.coordinator.async_forget_position(device.key)
+
+    def _check_place(self, slot: int, position: int | None) -> int:
+        """Return the position, unless it is no place that can be saved.
+
+        While the cover moves, its position is already outdated.
+        """
+        motor = self.coordinator.motors.get(self.device_key)
+        if self.device.run_state or (motor is not None and motor.is_moving):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="cover_moving",
+                translation_placeholders={"number": str(slot)},
+            )
+        if position is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="position_unknown"
+            )
+        return position
 
     async def _async_use_own_position(self, slot: int) -> None:
         """Save or approach a position without the help of the motor.
@@ -197,11 +218,9 @@ class SelveButton(SelveEntity, ButtonEntity):
             await motor.async_set_cover_position(position=saved)
             return
         position = motor.current_cover_position if motor is not None else None
-        if position is None:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="position_unknown"
-            )
-        self.coordinator.async_save_position(key, slot, position)
+        await self.coordinator.async_save_position(
+            key, slot, self._check_place(slot, position)
+        )
 
 
 class SelveLearnButton(SelveEntity, ButtonEntity):
@@ -251,4 +270,4 @@ class SelveLearnFinishButton(SelveLearnButton):
     async def async_press(self) -> None:
         """Save the time."""
         if (motor := self._motor) is not None:
-            motor.async_finish_learning()
+            await motor.async_finish_learning()

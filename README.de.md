@@ -42,16 +42,16 @@ Kopiere den Ordner `custom_components/selve_home_server` nach `/config/custom_co
 | commeo Zwischenstecker | Steckdose |
 | commeo Schaltaktor (Licht, Heizung, Kühlung, Schalter) | Schalter |
 | commeo Sensor | Temperatur, Wind, Helligkeit, Sonne, Regen, Batterie; nur vorhandene Werte |
-| iveo Gerät | Rollladen ohne Rückmeldung, umstellbar auf Steckdose |
+| iveo Gerät | Rollladen ohne Rückmeldung, umstellbar auf Zwischenstecker |
 | Gruppen | Eigene Rollläden oder Schalter |
 
-Bei commeo und Gruppen kommen die Namen aus dem Home Server. Neu eingelernte Geräte erscheinen von selbst. Umbenannte Geräte übernehmen den Namen nach dem Neuladen der Integration.
+Bei commeo und Gruppen kommen die Namen aus dem Home Server. Neu eingelernte Geräte erscheinen von selbst. Benennst du eine Gruppe oder den Home Server um, übernimmt Home Assistant den Namen von selbst. Bei umbenannten commeo Geräten musst du die Integration neu laden.
 
 Zu jedem commeo Antrieb gibt es Meldungen für Funkverbindung, Hindernis und Überlastung, Tasten für Position 1 und 2 und den Automatikbetrieb. Selten gebrauchte Entitäten sind zunächst deaktiviert.
 
-## iveo: Antrieb oder Steckdose
+## iveo: Antrieb oder Zwischenstecker
 
-Der Home Server verrät bei iveo nicht, was angeschlossen ist. Deshalb erscheint jedes iveo Gerät zunächst als Antrieb. Öffne bei einer Steckdose die Geräteseite und stelle unter **Konfiguration** den **Gerätetyp** auf „Steckdose oder Schalter“. Die Integration lädt danach kurz neu.
+Der Home Server verrät bei iveo nicht, was angeschlossen ist. Deshalb erscheint jedes iveo Gerät zunächst als Antrieb. Öffne bei einem Zwischenstecker die Geräteseite und stelle unter **Konfiguration** den **Gerätetyp** auf „Zwischenstecker oder Schalter“. Die Integration lädt danach kurz neu.
 
 Auch Namen liefert der Home Server bei iveo nicht. Benenne die Geräte über den Stift auf der Geräteseite um.
 
@@ -90,6 +90,8 @@ Diese Positionen gelten nur in Home Assistant, nicht für Handsender. Ohne Laufz
 
 Bei commeo speichert der Motor die Positionen selbst, und sie gelten auch für Handsender. Ob und wo eine gespeichert ist, verrät der Home Server nicht. Deshalb bleiben die Tasten dort immer verfügbar. Die Sensoren **Position 1** und **Position 2** zeigen, was zuletzt über Home Assistant gespeichert wurde, sonst „Unbekannt“. Aktiviere dafür die Entität **Als Position 1 speichern**. Speicherst du danach mit dem Handsender eine andere Position, erfährt Home Assistant das nicht.
 
+Bei iveo und commeo gilt: Speichern geht nur, wenn der Rollladen steht und seine Position bekannt ist. Sonst erscheint eine Fehlermeldung, und die alte Position bleibt.
+
 ## Optionen
 
 | Option | Wirkung |
@@ -98,7 +100,7 @@ Bei commeo speichert der Motor die Positionen selbst, und sie gelten auch für H
 | Gruppen übernehmen | Zeigt SELVE-Gruppen als eigene Geräte. |
 | Position berechnen | Nur für commeo: nutzt die Laufzeit statt der gemeldeten Position. |
 | Position umkehren | Falls 0 % und 100 % vertauscht sind. |
-| Schaltzustand umkehren | Falls Steckdosen „an“ statt „aus“ zeigen. |
+| Schaltzustand umkehren | Falls Zwischenstecker „an“ statt „aus“ zeigen. |
 
 ## Bekannte Grenzen
 

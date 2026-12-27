@@ -45,7 +45,7 @@ Copy the folder `custom_components/selve_home_server` to `/config/custom_compone
 | iveo device | Cover without feedback, can be changed to a plug |
 | Groups | Covers or switches of their own |
 
-The names of commeo devices and groups come from the Home Server. New devices appear by themselves. Reload the integration to take over changed names.
+The names of commeo devices and groups come from the Home Server. New devices appear by themselves. If you rename a group or the Home Server, Home Assistant takes over the name by itself. After you rename a commeo device, reload the integration.
 
 Every commeo motor has messages for radio connection, obstacle and overload, buttons for positions 1 and 2, and the automatic mode. Entities that are rarely needed are disabled at first.
 
@@ -89,6 +89,8 @@ Under **Configuration**, **Position 1** shows where the button goes. You can als
 These positions only exist in Home Assistant, not for hand-held transmitters. Without travel times, the buttons move the cover to the intermediate or ventilation position that is set in the motor. iveo does not report where it stops.
 
 commeo motors save the positions themselves, and hand-held transmitters use them too. The Home Server does not tell if or where one is saved, so the buttons always stay available there. The sensors **Position 1** and **Position 2** show what was last saved with Home Assistant, or else "Unknown". To use this, enable the entity **Save as position 1**. If you save another position with a hand-held transmitter afterwards, Home Assistant does not notice.
+
+For both, saving only works while the cover stands still and its position is known. Otherwise, an error message appears, and the old position stays.
 
 ## Options
 

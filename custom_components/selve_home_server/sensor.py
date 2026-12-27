@@ -23,7 +23,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_IGNORE_POSITION
 from .coordinator import SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, SelveGatewayEntity, async_add_devices
 from .models import DeviceKind, GatewayInfo, LightState, SelveDevice, SensorReadings
@@ -160,9 +159,8 @@ async def async_setup_entry(
     ) -> Iterator[SensorEntity]:
         if (
             device.kind is DeviceKind.COVER
-            and device.has_feedback
             and not device.is_group
-            and not entry.options.get(CONF_IGNORE_POSITION, False)
+            and not coordinator.needs_travel_times(device)
         ):
             # The others have numbers instead, because Home Assistant can change them
             for position in POSITION_SENSORS:

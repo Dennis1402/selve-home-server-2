@@ -73,7 +73,7 @@ from .models import (
     device_key,
     parse_states,
 )
-from .travel import TravelEstimator, TravelTimes
+from .travel import TravelEstimator, TravelTimes, clean_storage
 
 try:
     from homeassistant.helpers.update_coordinator import UpdateFailedUnreachable
@@ -120,6 +120,10 @@ class Motor(Protocol):
         """Return True during a learning run."""
 
     @property
+    def is_moving(self) -> bool:
+        """Return True while the cover moves, as far as this is known."""
+
+    @property
     def current_cover_position(self) -> int | None:
         """Return the position, or None if it is unknown."""
 
@@ -138,7 +142,7 @@ class Motor(Protocol):
     async def async_start_learning(self) -> None:
         """Start a full run to measure its time."""
 
-    def async_finish_learning(self) -> None:
+    async def async_finish_learning(self) -> None:
         """Save the time, because the motor has reached its end."""
 
 
@@ -198,15 +202,24 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._info_expires = 0.0
         self._store = travel_store(hass, entry.entry_id)
         self._travel: dict[str, dict[str, float | None]] = {}
-        self._travel_changed = False
+        # Counts the changes, to notice one that arrives during a write
+        self._travel_revision = 0
+        self._saved_revision = 0
         self._estimators: dict[str, TravelEstimator] = {}
         self.motors: dict[str, Motor] = {}
+        self._motors_notice: asyncio.Handle | None = None
         # What iveo switches were told last, because they report nothing
         self.assumed_switches: dict[str, bool] = {}
 
     async def _async_setup(self) -> None:
         """Load what is needed once, before the first update."""
-        self._travel = await self._store.async_load() or {}
+        stored: Any = await self._store.async_load() or {}
+        self._travel = clean_storage(stored)
+        if self._travel != stored:
+            # Not the entries, because their keys contain radio addresses
+            _LOGGER.warning(
+                "Some saved travel times or positions are invalid and were ignored"
+            )
 
     async def _async_update_data(self) -> SelveData:
         """Fetch the state of all devices."""
@@ -730,14 +743,25 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     @callback
     def async_register_motor(self, key: str, motor: Motor) -> CALLBACK_TYPE:
-        """Make a motor known, and return a function to remove it."""
+        """Make a motor known, and return a function to remove it.
+
+        Its buttons depend on it, and may have been added before it. So they are told
+        as soon as the cover is completely added.
+        """
         self.motors[key] = motor
+        if self._motors_notice is None:
+            self._motors_notice = self.hass.loop.call_soon(self._async_motors_added)
 
         @callback
         def remove() -> None:
             self.motors.pop(key, None)
 
         return remove
+
+    @callback
+    def _async_motors_added(self) -> None:
+        self._motors_notice = None
+        self.async_update_listeners()
 
     @callback
     def async_group_moved(self, group: SelveDevice, run_state: RunState) -> None:
@@ -771,20 +795,31 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     @callback
     def async_store_travel(self, key: str, **values: float | None) -> None:
-        """Save travel times or an estimated position."""
+        """Save an estimated position, or travel times, within a few seconds."""
         self._travel[key] = {**self._travel.get(key, {}), **values}
         self._async_save_later()
 
+    async def async_store_now(self, key: str, **values: float) -> None:
+        """Write what the user has set, and show it only afterwards."""
+        self.async_store_travel(key, **values)
+        await self.async_save_now()
+        self.async_update_listeners()
+
+    @property
+    def _travel_changed(self) -> bool:
+        return self._travel_revision != self._saved_revision
+
     @callback
     def _async_save_later(self) -> None:
-        self._travel_changed = True
+        self._travel_revision += 1
         self._store.async_delay_save(lambda: self._travel, 5)
 
     async def async_save_now(self) -> None:
         """Write what is still waiting, because a reload reads it right away."""
         if self._travel_changed:
+            revision = self._travel_revision
             await self._store.async_save(self._travel)
-            self._travel_changed = False
+            self._saved_revision = revision
 
     def convert_position(self, position: int, is_awning: bool) -> int:
         """Convert a position between SELVE and Home Assistant, in both ways."""
@@ -796,6 +831,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         None means that nothing is saved. If the motor keeps its positions itself, it
         means that nobody knows: the server does not tell what a motor has saved.
+
+        Each of the two is stored in the scale that stays right if the user inverts
+        the positions later. A reported position is turned around by that option, so
+        ``motor_position`` is stored as SELVE counts it. A calculated position is not:
+        it follows from the direction of the movement, and is always stored as Home
+        Assistant counts it. ``saved_position`` has to match it.
         """
         stored = self._travel.get(key, {})
         device = self.data.devices.get(key)
@@ -807,30 +848,40 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             return None
         return self.convert_position(round(position), device.is_awning)
 
-    @callback
-    def async_save_position(self, key: str, slot: int, position: int) -> None:
-        """Save a position in Home Assistant."""
-        self.async_store_travel(key, **{f"saved_position_{slot}": position})
-        self.async_update_listeners()
+    def stored_positions(self, key: str) -> dict[str, float | None]:
+        """Return all saved positions of a cover as they are stored."""
+        stored = self._travel.get(key, {})
+        return {
+            name: stored.get(name)
+            for name in (
+                *("saved_position_1", "saved_position_2"),
+                *("motor_position_1", "motor_position_2"),
+            )
+        }
 
-    @callback
-    def async_note_motor_position(
-        self, key: str, slot: int, position: int | None
+    async def async_save_position(self, key: str, slot: int, position: int) -> None:
+        """Save a position in Home Assistant, as Home Assistant counts it."""
+        await self.async_store_now(key, **{f"saved_position_{slot}": position})
+
+    async def async_note_motor_position(
+        self, key: str, slot: int, position: int
     ) -> None:
-        """Remember what a motor has saved itself, or that it is unknown.
-
-        The position is the one of SELVE. So it stays right if the user inverts the
-        positions of Home Assistant later.
-        """
-        self.async_store_travel(key, **{f"motor_position_{slot}": position})
-        self.async_update_listeners()
+        """Remember what a motor has saved itself, as SELVE counts it."""
+        await self.async_store_now(key, **{f"motor_position_{slot}": position})
 
     def needs_travel_times(self, device: SelveDevice) -> bool:
-        """Return True for covers that do not report their position."""
+        """Return True for covers that do not report their position.
+
+        This does not depend on the current position, because a commeo motor can also
+        have none for a moment, for example after a restart of the server.
+        """
         return (
             device.kind is DeviceKind.COVER
             and not device.is_group
-            and device.position is None
+            and (
+                not device.has_feedback
+                or self.config_entry.options.get(CONF_IGNORE_POSITION, False)
+            )
         )
 
     def manages_positions(self, device: SelveDevice) -> bool:

@@ -74,9 +74,10 @@ class SelveTravelTime(SelveEntity, NumberEntity):
                 translation_key="travel_time_too_short",
                 translation_placeholders={"minimum": str(MIN_TRAVEL_TIME)},
             )
-        self.coordinator.async_store_travel(self.device_key, **{self._direction: value})
         # The cover gets its position slider as soon as both times are set
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_store_now(
+            self.device_key, **{self._direction: value}
+        )
 
 
 class SelveSavedPosition(SelveEntity, NumberEntity):
@@ -110,4 +111,6 @@ class SelveSavedPosition(SelveEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Save the position without going there first."""
-        self.coordinator.async_save_position(self.device_key, self._slot, round(value))
+        await self.coordinator.async_save_position(
+            self.device_key, self._slot, round(value)
+        )

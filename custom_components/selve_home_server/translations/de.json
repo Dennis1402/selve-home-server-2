@@ -79,7 +79,7 @@
           "scan_interval": "Solange sich etwas bewegt, wird alle 2 Sekunden abgefragt.",
           "import_groups": "Zeigt die Gruppen aus der SELVE-App als eigene Rollläden und Schalter.",
           "invert_position": "Einschalten, falls 0 % und 100 % vertauscht sind.",
-          "invert_switch": "Einschalten, falls commeo-Steckdosen „an“ zeigen, obwohl sie aus sind.",
+          "invert_switch": "Einschalten, falls commeo-Zwischenstecker „an“ zeigen, obwohl sie aus sind.",
           "ignore_position": "Für commeo-Geräte: Einschalten, wenn der Home Server keine oder immer dieselbe Position meldet. Trage danach bei jedem Rollladen „Laufzeit auf“ und „Laufzeit zu“ ein. iveo-Geräte brauchen das nicht."
         }
       }
@@ -117,7 +117,7 @@
       "name": "{system} Schaltaktor Heizung {number}"
     },
     "iveo_plug": {
-      "name": "{system} Steckdose {number}"
+      "name": "{system} Zwischenstecker {number}"
     },
     "light_dusk": {
       "name": "{system} Schaltaktor Licht (Dämmerung) {number}"
@@ -219,7 +219,7 @@
         "name": "Gerätetyp",
         "state": {
           "cover": "Antrieb",
-          "switch": "Steckdose oder Schalter"
+          "switch": "Zwischenstecker oder Schalter"
         }
       }
     },
@@ -264,6 +264,9 @@
     },
     "command_superseded": {
       "message": "Der Befehl {command} wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "cover_moving": {
+      "message": "Der Rollladen fährt noch. Warte, bis er steht, bevor du Position {number} speicherst."
     },
     "invalid_auth": {
       "message": "Der Home Server lehnt das Passwort ab."

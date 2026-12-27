@@ -244,6 +244,11 @@ class SelveCover(SelveBaseCover):
         return self._direction == CLOSING
 
     @property
+    def is_moving(self) -> bool:
+        """Return True while the cover moves, as far as this is known."""
+        return bool(self._direction)
+
+    @property
     def _direction(self) -> int:
         return (
             self._learning_direction
@@ -284,8 +289,7 @@ class SelveCover(SelveBaseCover):
         )
         self.coordinator.async_update_listeners()
 
-    @callback
-    def async_finish_learning(self) -> None:
+    async def async_finish_learning(self) -> None:
         """Save the time, because the motor has reached its end."""
         direction = self._learning_direction
         duration = round(monotonic() - self._learning_started, 1)
@@ -299,8 +303,9 @@ class SelveCover(SelveBaseCover):
         position = _end_of(direction)
         self._estimator.set_position(position)
         times = {"opening" if direction == OPENING else "closing": duration}
-        self.coordinator.async_store_travel(self.device_key, position=position, **times)
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_store_now(
+            self.device_key, position=position, **times
+        )
 
     @callback
     def async_cancel_learning(self) -> None:

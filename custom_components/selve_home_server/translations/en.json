@@ -265,6 +265,9 @@
     "command_superseded": {
       "message": "The command {command} was not sent, because a newer one has replaced it."
     },
+    "cover_moving": {
+      "message": "The cover is still moving. Wait until it has stopped before you save position {number}."
+    },
     "invalid_auth": {
       "message": "The Home Server rejects the password."
     },
