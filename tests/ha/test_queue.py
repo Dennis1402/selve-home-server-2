@@ -468,6 +468,57 @@ async def test_planned_stop_survives_two_lost_commands(
     assert position_of(hass, cover) == 40
 
 
+@pytest.mark.parametrize("delay", ["delay", "answer_delay"])
+async def test_slow_answers_do_not_move_the_target(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, delay: str
+) -> None:
+    """The motor runs for the calculated time, however long the answers take."""
+    await setup(travel(100, 4))
+    cover = entity_id("cover", IVEO)
+    setattr(gateway, delay, 0.5)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.sleep(3)
+    assert [command for _, command, _ in gateway.commands] == ["moveDown", "stop"]
+    started, stopped = gateway.command_times
+    assert stopped - started == pytest.approx(2.4, abs=0.1)
+    assert position_of(hass, cover) == 40
+
+
+@pytest.mark.parametrize("delay", ["delay", "answer_delay"])
+@pytest.mark.parametrize("target", [IVEO, "group_iv_00000003"])
+async def test_slow_answers_do_not_change_the_position(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    delay: str,
+    target: str,
+) -> None:
+    """After a stop, the position fits the time that the motor has really run."""
+    gateway.devices["04"]["group"] = "11"
+    gateway.devices["11"] = {
+        "type": "SGROUP",
+        "sid": "11",
+        "adr": "00000003",
+        "sys": "IV",
+        "deviceType": "02",
+        "name": "",
+    }
+    await setup(travel(100, 4))
+    cover = entity_id("cover", target)
+    await call(hass, "cover.close_cover", cover)
+    await asyncio.sleep(1)
+    # Only the answer to the stop is slow
+    setattr(gateway, delay, 0.5)
+    await call(hass, "cover.stop_cover", cover)
+    started, stopped = gateway.command_times
+    if delay == "delay":
+        # Nobody can know when a slow server carries out a command
+        stopped -= 0.5
+    expected = 100 - (stopped - started) / 4 * 100
+    assert position_of(hass, entity_id("cover", IVEO)) == pytest.approx(expected, abs=3)
+
+
 async def test_update_waits_for_a_planned_stop(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
