@@ -2,6 +2,19 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.6.0
+
+- The device page now shows where **Go to position 1** and **Go to position 2** move an iveo cover with travel times. You can also enter or change the value there, without moving the cover.
+- If no position is saved for such a cover, its button is now unavailable. Before, the cover moved to the position that is set in the motor, and its position was unknown afterwards. Without travel times, the button still does that.
+- commeo covers have new sensors for positions 1 and 2. They show what was last saved with Home Assistant. Positions that were saved before, or with a hand-held transmitter, are unknown.
+- Positions can now only be saved while the cover stands still. For commeo, the integration asks for the current state first, so the right position is shown even after a movement with a hand-held transmitter.
+- commeo covers now only have travel times and the learning run if **Estimate positions** is on. Before, they could also appear if the Home Server did not report a position for a moment. If yours never reports one, turn on this option.
+- Travel times and saved positions are now stored at once. If the stored file is damaged, the integration still starts and only ignores the invalid values.
+- The buttons for positions and the learning run are now ready right after the start. Before, they could be unavailable until the next update.
+- The device page of the Home Server now has a link to its address.
+- The diagnostics file now also contains the saved positions.
+- Some sensors have new icons, and measured values are shown without needless decimals. In German, plugs are now called "Zwischenstecker" everywhere.
+
 ## 1.5.5
 
 - iveo covers now stop more exactly at positions such as 50 %. Before, the time that the Home Server took to answer was added to the movement. With an answer after 0.2 seconds and a travel time of 18 seconds, that was about 1 %, so 49 % was shown instead of 50 %.

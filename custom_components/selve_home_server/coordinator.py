@@ -183,6 +183,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._next_attempts: dict[str, float] = {}
         self._failures = 0
         self._gap_started: float | None = None
+        # Why the last update failed, also if the last state stays
+        self._last_error: SelveError | None = None
         self._position_gaps: dict[str, float] = {}
         self._fast_until = 0.0
         self._busy_until = 0.0
@@ -225,6 +227,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Fetch the state of all devices."""
         # All queries of an update together wait no longer than this
         give_up = monotonic() + MAX_UPDATE_DELAY
+        self._last_error = None
         try:
             await self._async_let_stops_pass(give_up)
             info = await self._async_get_info()
@@ -349,6 +352,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def _is_short_gap(self, err: SelveError) -> bool:
         """Return True as long as the last state may stay although an update failed."""
         now = monotonic()
+        self._last_error = err
         if self._gap_started is None:
             self._gap_started = now
         if (
@@ -540,6 +544,28 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             and device.kind is group.kind
             and group.sid in device.group_sids
         ]
+
+    async def async_fetch_now(self) -> None:
+        """Fetch the state, and raise an error if the last one had to stay."""
+        await self.async_refresh()
+        if (err := self._last_error) is not None:
+            is_offline = isinstance(err, SelveConnectionError)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect" if is_offline else "update_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        if not self.last_update_success:
+            # Such as a wrong password, which has its own message
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+                translation_placeholders={"error": str(self.last_exception)},
+            ) from self.last_exception
+
+    def last_movement(self, key: str) -> int:
+        """Return the number of the last command that may have moved a motor."""
+        return self._latest_sent.get(key, 0)
 
     async def async_send_command(
         self,
@@ -799,7 +825,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._travel[key] = {**self._travel.get(key, {}), **values}
         self._async_save_later()
 
-    async def async_store_now(self, key: str, **values: float) -> None:
+    async def async_store_now(self, key: str, **values: float | None) -> None:
         """Write what the user has set, and show it only afterwards."""
         self.async_store_travel(key, **values)
         await self.async_save_now()
@@ -864,9 +890,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         await self.async_store_now(key, **{f"saved_position_{slot}": position})
 
     async def async_note_motor_position(
-        self, key: str, slot: int, position: int
+        self, key: str, slot: int, position: int | None
     ) -> None:
-        """Remember what a motor has saved itself, as SELVE counts it."""
+        """Remember what a motor has saved itself, as SELVE counts it.
+
+        None means that it has saved something, but nobody knows where that is.
+        """
         await self.async_store_now(key, **{f"motor_position_{slot}": position})
 
     def needs_travel_times(self, device: SelveDevice) -> bool:

@@ -86,11 +86,11 @@ Once the travel times are known, Home Assistant remembers two positions of its o
 
 Under **Configuration**, **Position 1** shows where the button goes. You can also enter or change the value there without moving the cover. As long as nothing is saved, **Go to position 1** is unavailable.
 
-These positions only exist in Home Assistant, not for hand-held transmitters. Without travel times, the buttons move the cover to the intermediate or ventilation position that is set in the motor. iveo does not report where it stops.
+These positions only exist in Home Assistant, not for hand-held transmitters. Without travel times, the buttons use the intermediate and ventilation positions in the motor instead, both to save and to go there. iveo does not report where the cover stops.
 
-commeo motors save the positions themselves, and hand-held transmitters use them too. The Home Server does not tell if or where one is saved, so the buttons always stay available there. The sensors **Position 1** and **Position 2** show what was last saved with Home Assistant, or else "Unknown". To use this, enable the entity **Save as position 1**. If you save another position with a hand-held transmitter afterwards, Home Assistant does not notice.
+commeo motors save the positions themselves, and hand-held transmitters use them too. The Home Server does not tell if or where one is saved, so the buttons always stay available there. The sensors **Position 1** and **Position 2** show what was last saved with Home Assistant, or else "Unknown". To use this, enable the entity **Save as position 1**. If you save another position with a hand-held transmitter afterwards, Home Assistant does not notice. With **Estimate positions** and travel times, a commeo cover works like an iveo cover here.
 
-For both, saving only works while the cover stands still and its position is known. Otherwise, an error message appears, and the old position stays.
+If the position is reported or calculated, saving only works while the cover stands still and its position is known. Otherwise, an error message appears, and the old position stays.
 
 ## Options
 

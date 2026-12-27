@@ -182,11 +182,13 @@ async def test_commeo_rejects_the_saving(
     """Home Assistant only remembers what the motor has saved."""
     enable_save_buttons(hass, BLIND)
     await setup()
-    gateway.mode = "http_500"
-    with pytest.raises(HomeAssistantError):
+    gateway.reject_next = 1
+    gateway.reject_code = "000001"
+    with pytest.raises(HomeAssistantError) as error:
         await call(
             hass, "button.press", entity_id("button", f"{BLIND}_save_position_1")
         )
+    assert error.value.translation_key == "command_failed"
     assert state_of(hass, entity_id("sensor", f"{BLIND}_position_1")).state == "unknown"
 
 
@@ -588,3 +590,157 @@ async def test_disabled_cover(
         assert state_of(hass, button).state == "unavailable"
         await call(hass, "button.press", button)
     assert gateway.commands == []
+
+
+async def test_commeo_notes_where_the_motor_is_now(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The last update can be older than a movement with a hand-held transmitter."""
+    enable_save_buttons(hass, BLIND)
+    await setup()
+    assert position_of(hass, entity_id("cover", BLIND)) == 70
+    gateway.devices["07"]["states"]["position"] = "55"
+    await call(hass, "button.press", entity_id("button", f"{BLIND}_save_position_1"))
+    assert gateway.commands == [("07", "saveP1", None)]
+    assert state_of(hass, entity_id("sensor", f"{BLIND}_position_1")).state == "45"
+
+
+async def test_commeo_moved_by_its_group_is_not_saved(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Right after the command for a group, the state of its members is still old."""
+    enable_save_buttons(hass, SHUTTER)
+    await setup()
+    await call(hass, "cover.close_cover", entity_id("cover", "group_cm_00000002"))
+    with pytest.raises(ServiceValidationError) as error:
+        await call(
+            hass, "button.press", entity_id("button", f"{SHUTTER}_save_position_1")
+        )
+    assert error.value.translation_key == "cover_moving"
+    assert gateway.commands == [("10", "moveDown", None)]
+
+
+async def test_commeo_starts_while_it_is_saved(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Nobody knows where the motor was, so the old value must not stay either."""
+    enable_save_buttons(hass, BLIND)
+    entry = await setup({BLIND: {"motor_position_1": 20}})
+    coordinator = entry.runtime_data
+    sensor = entity_id("sensor", f"{BLIND}_position_1")
+    assert state_of(hass, sensor).state == "80"
+    send = coordinator.client.async_send_command
+
+    async def move_first(sid: str, command: str, *args: Any) -> None:
+        if command == "saveP1":
+            device = coordinator.data.devices[BLIND]
+            await coordinator.async_send_command(device, "moveDown")
+        await send(sid, command, *args)
+
+    with patch.object(coordinator.client, "async_send_command", move_first):
+        await call(
+            hass, "button.press", entity_id("button", f"{BLIND}_save_position_1")
+        )
+    assert [command for _, command, _ in gateway.commands] == ["moveDown", "saveP1"]
+    assert state_of(hass, sensor).state == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"), [("drop", "cannot_connect"), ("http_500", "update_failed")]
+)
+async def test_commeo_is_not_saved_without_a_current_state(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    mode: str,
+    message: str,
+) -> None:
+    """During a short gap, the last state stays, but it may be outdated."""
+    enable_save_buttons(hass, BLIND)
+    await setup({BLIND: {"motor_position_1": 0}})
+    gateway.mode = mode
+    with pytest.raises(HomeAssistantError) as error:
+        await call(
+            hass, "button.press", entity_id("button", f"{BLIND}_save_position_1")
+        )
+    assert error.value.translation_key == message
+    assert gateway.commands == []
+    assert state_of(hass, entity_id("sensor", f"{BLIND}_position_1")).state == "100"
+
+
+async def test_calculated_commeo_without_travel_times_saves_in_the_motor(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The position is never known then, so this must not be a condition."""
+    enable_save_buttons(hass, SHUTTER)
+    entry = await setup(
+        {SHUTTER: {"motor_position_1": 40}}, options={"ignore_position": True}
+    )
+    save = entity_id("button", f"{SHUTTER}_save_position_1")
+    go = entity_id("button", f"{SHUTTER}_go_position_1")
+    assert state_of(hass, go).attributes["position"] == 60
+    await call(hass, "button.press", save)
+    assert gateway.commands == [("01", "saveP1", None)]
+    # The old one was replaced, and nobody knows by what
+    assert entry.runtime_data.stored_positions(SHUTTER)["motor_position_1"] is None
+    assert "position" not in state_of(hass, go).attributes
+    # While it moves, it has no place to save
+    gateway.devices["01"]["states"]["run_state"] = "2"
+    with pytest.raises(ServiceValidationError) as error:
+        await call(hass, "button.press", save)
+    assert error.value.translation_key == "cover_moving"
+
+
+async def test_quick_saves_and_a_movement(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+) -> None:
+    """The last of several values counts, for the movement and in the storage."""
+    entry = await setup({"iv_01": TIMES})
+    number = entity_id("number", "iv_01_position_1")
+    other = entity_id("number", "iv_01_position_2")
+    await asyncio.gather(
+        call(hass, "number.set_value", number, value=40),
+        call(hass, "number.set_value", other, value=60),
+        call(hass, "number.set_value", number, value=0),
+    )
+    await call(hass, "button.press", entity_id("button", "iv_01_go_position_1"))
+    assert gateway.commands == [("04", "moveDown", None)]
+    saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["iv_01"]
+    assert (saved["saved_position_1"], saved["saved_position_2"]) == (0, 60)
+
+
+async def test_saved_position_survives_removed_travel_times(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Without the times, it cannot be used. It is back together with them."""
+    entry = await setup({"iv_01": {**TIMES, "saved_position_1": 0}})
+    go = entity_id("button", "iv_01_go_position_1")
+    number = entity_id("number", "iv_01_position_1")
+    time = entity_id("number", "iv_01_opening_time")
+    await call(hass, "number.set_value", time, value=0)
+    assert state_of(hass, number).state == "unavailable"
+    assert "position" not in state_of(hass, go).attributes
+    await call(hass, "button.press", go)
+    assert gateway.commands == [("04", "movetoP1", None)]
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await call(hass, "number.set_value", time, value=30)
+    assert float(state_of(hass, number).state) == 0
+    assert state_of(hass, go).attributes["position"] == 0
+
+
+async def test_groups_have_no_saved_positions(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """A group only has its cover, also if positions are calculated."""
+    entry = await setup(options={"ignore_position": True})
+    group = entry.runtime_data.data.devices["group_cm_00000002"]
+    assert not entry.runtime_data.manages_positions(group)
+    prefix = f"{MAC}_group_"
+    entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    assert [e.domain for e in entities if e.unique_id.startswith(prefix)] == ["cover"]

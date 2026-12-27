@@ -167,25 +167,45 @@ class SelveButton(SelveEntity, ButtonEntity):
             await self._async_use_own_position(slot)
             return
         moves = self.entity_description.moves
-        to_note: int | None = None
         if slot is not None and not moves and device.has_feedback:
-            # Before the command. Otherwise, the motor would replace its position, and
-            # nobody could tell where the new one is.
-            to_note = self._check_place(slot, device.position)
+            await self._async_save_in_motor(slot)
+            return
         await self.coordinator.async_send_command(
             device, self.entity_description.command
         )
-        if slot is not None and to_note is not None:
-            await self.coordinator.async_note_motor_position(device.key, slot, to_note)
-        elif moves and device.position is None:
+        if moves and device.position is None:
             # Where the motor stops is only known to the motor
             self.coordinator.async_forget_position(device.key)
 
-    def _check_place(self, slot: int, position: int | None) -> int:
-        """Return the position, unless it is no place that can be saved.
+    async def _async_save_in_motor(self, slot: int) -> None:
+        """Let a commeo motor save its position, and remember where that is.
 
-        While the cover moves, its position is already outdated.
+        The last update may be older than a movement, for example with a hand-held
+        transmitter. So the state is fetched first.
         """
+        key = self.device_key
+        last_movement = self.coordinator.last_movement(key)
+        await self.coordinator.async_fetch_now()
+        device = self.device
+        position: int | None = None
+        # Before the command. Otherwise, the motor would replace its position, and
+        # nobody could tell where the new one is.
+        if self.coordinator.needs_travel_times(device):
+            # Without travel times, the position is never known. The motor can save it
+            # all the same.
+            self._check_standstill(slot)
+        else:
+            position = self._check_place(slot, device.position)
+        await self.coordinator.async_send_command(
+            device, self.entity_description.command
+        )
+        if self.coordinator.last_movement(key) != last_movement:
+            # It may have started before the motor saved its position
+            position = None
+        await self.coordinator.async_note_motor_position(key, slot, position)
+
+    def _check_standstill(self, slot: int) -> None:
+        """Raise an error while the cover moves, because its position is outdated."""
         motor = self.coordinator.motors.get(self.device_key)
         if self.device.run_state or (motor is not None and motor.is_moving):
             raise ServiceValidationError(
@@ -193,6 +213,10 @@ class SelveButton(SelveEntity, ButtonEntity):
                 translation_key="cover_moving",
                 translation_placeholders={"number": str(slot)},
             )
+
+    def _check_place(self, slot: int, position: int | None) -> int:
+        """Return the position, unless it is no place that can be saved."""
+        self._check_standstill(slot)
         if position is None:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="position_unknown"
