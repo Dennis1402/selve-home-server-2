@@ -2,6 +2,21 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.7.1
+
+This version is about security and stability:
+
+- If Home Assistant sees the Home Server at a new IP address, it now first asks there, without the password, if it really is your server. Before, a forged message in your network could have sent the password to another device. If your server does not identify itself without the password, enter the new address with **Reconfigure**.
+- If you reload or turn off the integration while an iveo cover is on its way to a position such as 50 %, the cover is now stopped at once. Before, it went on to its end. Its position is unknown until you open or close it completely once.
+- If such a reload or a cancelled script interrupts a command for a cover with travel times, its position is now unknown. Before, a wrong position could be shown.
+- The password is now also removed from error messages if the Home Server repeats it in an unusual form. An unexpected error during the setup no longer writes it to the log.
+- The diagnostics file now also hides all device data that the integration does not know. You can now download it even if the Home Server has never answered.
+- Travel times and saved positions are no longer lost or replaced by older ones if a script is cancelled or the integration is reloaded while they are being written.
+- If a script is cancelled while it saves a position, the devices no longer become unavailable for a moment.
+- Damaged or senseless answers of the Home Server, such as endless device lists, invalid addresses or huge numbers, no longer disturb Home Assistant or the other devices.
+- A learning run that ends just after the longest possible time is no longer lost after a restart.
+- If a device is removed from the Home Server, the integration no longer keeps temporary data about it. Its travel times and saved positions stay, in case it comes back.
+
 ## 1.7.0
 
 - iveo groups now have a position slider, as soon as the travel times of all their covers are known. Each cover is started and stopped on its own, so they do not move at exactly the same time.

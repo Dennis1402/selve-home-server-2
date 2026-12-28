@@ -126,12 +126,28 @@ async def test_password_is_redacted_in_every_form(password: str) -> None:
             )
 
 
+@pytest.mark.parametrize("password", ["simple", "a/b<c>&'d", "back\\slash/u1"])
+def test_password_with_needless_escapes(password: str) -> None:
+    """Some libraries escape more than Python does, such as a slash."""
+    slashes = json.dumps(password)[1:-1].replace("/", "\\/")
+    everything = "".join(
+        "\\\\" if char == "\\" else f"\\u{ord(char):04X}" for char in password
+    )
+    pattern = _secret_pattern(password)
+    for text in (slashes, everything, json.dumps(everything)[1:-1]):
+        # The older format, whose text is not decoded
+        with pytest.raises(SelveError) as error:
+            parse_response(f"{{XC_ERR}}bad <{text}>")
+        assert pattern.sub("***", str(error.value)) == "bad <***>"
+
+
 @pytest.mark.parametrize(
     ("password", "part"),
     [
         pytest.param("a" * 128 + "!", "a", id="almost the password"),
         pytest.param('\\"' * 64 + "!", "\\" * 5 + '"', id="escaped quotes"),
         pytest.param("\\ö" * 64 + "!", "\\" * 5 + "u00f6", id="escaped umlauts"),
+        pytest.param("\\u0075" * 32 + "!", "\\u0075", id="escaped letters"),
         pytest.param("\\%5C" * 32 + "!", "%5C", id="plain and escaped backslashes"),
         pytest.param("%25" * 43 + "!", "%25", id="escaped percent signs"),
         pytest.param("%33" * 43 + "!", "%33", id="escaped digits"),

@@ -308,11 +308,16 @@ def _secret_forms(text: str, *, is_percent_escaped: bool) -> str:
             if not char.isprintable():
                 # See clean_text
                 forms.add(" ")
-            in_json = json.dumps(char)[1:-1]
+            in_json = {json.dumps(char)[1:-1]}
+            if char.isascii():
+                # Some libraries escape more than they have to
+                in_json.add(f"\\u{ord(char):04x}")
+            if char == "/":
+                in_json.add("\\/")
             if previous == "\\":
                 # The one before has already matched all backslashes in a row
-                in_json = in_json.removeprefix("\\")
-            forms.add(in_json)
+                in_json = {form.removeprefix("\\") for form in in_json}
+            forms |= in_json
             choices = [
                 re.escape(form).replace(r"\\", r"\\{1,4}") for form in sorted(forms)
             ]
