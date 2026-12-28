@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.3
+
+- If the Home Server does not answer in time, a commeo cover or group now gets its movement or stop once more. Before, the command could be lost, and the cover did not move. If the second attempt fails too, the error message appears up to 10 seconds later than before, or 20 seconds if an update is in between. Commands for iveo, switches, single steps and saving a position are still sent only once.
+
 ## 1.8.2
 
 - If a commeo cover or group has just started, it no longer shows its old state again for a moment. The Home Server can accept a command and still report the old state right afterwards. After a stop, this can still happen if the reported position has changed in the meantime. For iveo, nothing changes.

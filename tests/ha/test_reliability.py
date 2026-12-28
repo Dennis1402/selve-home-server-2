@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 from typing import Any
 from unittest.mock import patch
@@ -26,6 +27,9 @@ __all__ = ["group"]
 
 IVEO = "iv_01"
 PLUG = "cm_007fe604"
+LEFT = "cm_0000006d"
+RIGHT = "cm_0000006e"
+BOTH = "group_cm_00000002"
 TRAVEL = {IVEO: {"opening": 2.0, "closing": 2.0, "position": 100}}
 
 
@@ -257,3 +261,168 @@ async def test_rejected_password_on_a_command_asks_again(
         await call(hass, "cover.close_cover", entity_id("cover", "cm_0000006d"))
     (flow,) = hass.config_entries.flow.async_progress()
     assert flow["context"]["source"] == "reauth"
+
+
+def limit_answers(entry: Any, seconds: float = 0.2) -> None:
+    """Let commands and queries time out sooner."""
+    entry.runtime_data.client._timeout = aiohttp.ClientTimeout(total=seconds)
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "service", "data", "sent"),
+    [
+        ("cover", LEFT, "cover.close_cover", {}, ("01", "moveDown", None)),
+        ("cover", LEFT, "cover.stop_cover", {}, ("01", "stop", None)),
+        (
+            *("cover", LEFT, "cover.set_cover_position"),
+            *({"position": 40}, ("01", "moveTo", 60)),
+        ),
+        ("cover", BOTH, "cover.close_cover", {}, ("10", "moveDown", None)),
+        (
+            "button",
+            f"{LEFT}_go_position_1",
+            "button.press",
+            {},
+            ("01", "movetoP1", None),
+        ),
+    ],
+)
+async def test_lost_command_is_repeated(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    caplog: pytest.LogCaptureFixture,
+    platform: str,
+    key: str,
+    service: str,
+    data: dict[str, Any],
+    sent: tuple[str, str, int | None],
+) -> None:
+    """A commeo motor gets a movement or a stop again if there was no answer."""
+    caplog.set_level(logging.DEBUG, "custom_components.selve_home_server")
+    limit_answers(await setup())
+    gateway.lose_next = 1
+    await call(hass, service, entity_id(platform, key), **data)
+    assert gateway.commands == [sent]
+    assert gateway.count("command") == 2
+    assert (
+        f"The server did not answer {sent[1]} for device '{sent[0]}' in time, so it is "
+        "sent once more"
+    ) in caplog.text
+
+
+async def test_late_answer_does_not_harm(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """If the motor got the command after all, it only gets the same one again."""
+    entry = await setup()
+    cover = entity_id("cover", LEFT)
+    limit_answers(entry)
+    gateway.answer_delay = 0.3
+    task = hass.async_create_task(
+        call(hass, "cover.set_cover_position", cover, position=40)
+    )
+    await asyncio.sleep(0.1)
+    gateway.answer_delay = 0
+    await task
+    assert gateway.commands == [("01", "moveTo", 60)] * 2
+    assert state_of(hass, cover).state == "closing"
+
+
+async def test_command_that_is_lost_twice(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """There is only one repetition, and then an error."""
+    limit_answers(await setup())
+    gateway.lose_next = 5
+    with pytest.raises(HomeAssistantError) as error:
+        await call(hass, "cover.close_cover", entity_id("cover", LEFT))
+    assert error.value.translation_key == "cannot_connect"
+    assert gateway.count("command") == 2
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "service"),
+    [
+        # The position of an iveo motor depends on the moment of the command
+        ("cover", IVEO, "cover.close_cover"),
+        ("cover", IVEO, "cover.stop_cover"),
+        # A second step would turn the slats twice
+        ("cover", "cm_00000070", "cover.open_cover_tilt"),
+        # The motor may be somewhere else by then
+        ("button", f"{LEFT}_save_position_1", "button.press"),
+        ("switch", PLUG, "switch.turn_on"),
+    ],
+)
+async def test_lost_command_is_not_repeated(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    platform: str,
+    key: str,
+    service: str,
+) -> None:
+    """Everything else is sent once, like before."""
+    limit_answers(await setup())
+    gateway.lose_next = 1
+    with pytest.raises(HomeAssistantError):
+        await call(hass, service, entity_id(platform, key))
+    assert gateway.commands == []
+    assert gateway.count("command") == 1
+
+
+@pytest.mark.parametrize("newer", [LEFT, RIGHT])
+async def test_lost_command_does_not_undo_a_newer_one(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, newer: str
+) -> None:
+    """Also if the newer one is only for a member of the group."""
+    limit_answers(await setup())
+    gateway.lose_next = 1
+    lost = hass.async_create_task(
+        call(hass, "cover.close_cover", entity_id("cover", BOTH))
+    )
+    await asyncio.sleep(0.05)
+    await call(hass, "cover.open_cover", entity_id("cover", newer))
+    with pytest.raises(HomeAssistantError) as error:
+        await lost
+    assert error.value.translation_key == "cannot_connect"
+    assert [command for _, command, _ in gateway.commands] == ["moveUp"]
+
+
+async def test_dropped_connections_cause_no_third_attempt(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The client has already repeated the command by itself."""
+    await setup()
+    gateway.drop_next = 2
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.close_cover", entity_id("cover", LEFT))
+    assert gateway.commands == []
+    assert gateway.count("command") == 2
+
+
+async def test_command_that_never_left_is_not_repeated(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The server is offline, so a second attempt would only delay the error."""
+    coordinator = (await setup()).runtime_data
+    client = coordinator.client
+    client._timeout = aiohttp.ClientTimeout(total=2, connect=0.1)
+    client.host = "127.0.0.1:9"
+    attempts = 0
+
+    async def hang(*args: Any, **kwargs: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        await asyncio.sleep(30)
+
+    cover = entity_id("cover", LEFT)
+    with (
+        patch.object(client._session.connector, "_wrap_create_connection", hang),
+        patch.object(coordinator, "async_request_refresh"),
+        pytest.raises(HomeAssistantError),
+    ):
+        await call(hass, "cover.close_cover", cover)
+    assert attempts == 1

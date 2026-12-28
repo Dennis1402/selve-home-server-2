@@ -17,6 +17,7 @@ from custom_components.selve_home_server.api import (
     SelveError,
     SelveResponseError,
     SelveSupersededError,
+    SelveTimeoutError,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -178,7 +179,7 @@ async def test_timeout_does_not_block_the_next_request(
             ),
             2,
         )
-    assert [type(result) for result in results] == [SelveConnectionError] * 2
+    assert [type(result) for result in results] == [SelveTimeoutError] * 2
     gateway.mode = None
     await asyncio.wait_for(client.async_get_states(), 1)
 

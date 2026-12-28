@@ -142,6 +142,8 @@ class Gateway:
         self.reject_next = 0
         """Refuse this many commands, as reported in issue 4."""
         self.reject_code = "010000"
+        self.lose_next = 0
+        """Neither carry out nor answer this many commands, see issue 4."""
         self.drop_next = 0
         """Close this many connections without an answer."""
         self.delay = 0.0
@@ -245,6 +247,9 @@ class Gateway:
         else:
             body = await request.json()
             assert body["XC_FNC"] == "SendGenericCmd"
+            if self.lose_next:
+                self.lose_next -= 1
+                await asyncio.sleep(30)
             if self.reject_next:
                 self.reject_next -= 1
                 return web.json_response({"XC_ERR": {"code": self.reject_code}})
