@@ -294,6 +294,37 @@ async def test_commeo_movement(
     assert state_of(hass, cover).state == "closed"
 
 
+@pytest.mark.parametrize("new_format", [False, True])
+async def test_group_shows_its_movement_at_once(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    new_format: bool,
+) -> None:
+    """Like a single cover, it does not wait seconds for the next update."""
+    gateway.new_format = new_format
+    await setup()
+    left, right = entity_id("cover", "cm_0000006d"), entity_id("cover", "cm_0000006e")
+    group = entity_id("cover", "group_cm_00000002")
+    questions = gateway.count("GetStates")
+
+    def states() -> list[str]:
+        return [state_of(hass, cover).state for cover in (left, right, group)]
+
+    # The left one is open, and the right one is closed
+    assert states() == ["open", "closed", "open"]
+    await call(hass, "cover.close_cover", group)
+    assert states() == ["closing", "closed", "closing"]
+    await call(hass, "cover.stop_cover", group)
+    assert states() == ["open", "closed", "open"]
+    await call(hass, "cover.open_cover", group)
+    assert states() == ["open", "opening", "opening"]
+    await call(hass, "cover.set_cover_position", group, position=40)
+    assert states()[:2] == ["closing", "opening"]
+    assert gateway.count("GetStates") == questions
+
+
 async def test_new_and_missing_devices(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:

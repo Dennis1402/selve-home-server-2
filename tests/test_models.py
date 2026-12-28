@@ -15,6 +15,7 @@ from custom_components.selve_home_server.models import (
     DeviceKind,
     LightState,
     RunState,
+    needs_details,
     parse_details,
     parse_gateway_info,
     parse_states,
@@ -173,6 +174,24 @@ def test_group_names(name: str | None, expected: str | None) -> None:
     """Group names are read with and without base64."""
     devices = parse_states([{**GROUP, "name": name}])
     assert devices["group_cm_00000002"].name == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"deviceType": "00", "eType": "5"}, False),
+        ({"deviceType": 0, "eType": 15}, False),
+        # A plug and a light actuator look the same
+        ({"deviceType": "00", "eType": "16"}, True),
+        ({"deviceType": "00"}, True),
+        ({"deviceType": "00", "eType": "-"}, True),
+        # A sensor has no profile, and is known by its type
+        ({"deviceType": "01"}, False),
+    ],
+)
+def test_devices_that_need_their_details(raw: dict[str, Any], expected: bool) -> None:
+    """Only for these, the start has to wait for another answer."""
+    assert needs_details(raw) is expected
 
 
 def test_unknown_devices() -> None:

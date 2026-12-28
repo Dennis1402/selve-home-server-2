@@ -45,7 +45,7 @@ Copy the folder `custom_components/selve_home_server` to `/config/custom_compone
 | iveo device | Cover without feedback, can be changed to a plug |
 | Groups | Covers or switches of their own |
 
-The names of commeo devices and groups come from the Home Server. New devices appear by themselves. If you rename a group or the Home Server, Home Assistant takes over the name by itself. After you rename a commeo device, reload the integration.
+The names of commeo devices and groups come from the Home Server. New devices appear by themselves. If you rename a group or the Home Server, Home Assistant takes over the name by itself. After you rename a commeo device, reload the integration. The new name then appears within a minute or so.
 
 Every commeo motor has messages for radio connection, obstacle and overload, buttons for positions 1 and 2, and the automatic mode. Entities that are rarely needed are disabled at first.
 

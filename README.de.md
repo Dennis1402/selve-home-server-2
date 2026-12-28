@@ -45,7 +45,7 @@ Kopiere den Ordner `custom_components/selve_home_server` nach `/config/custom_co
 | iveo Gerät | Rollladen ohne Rückmeldung, umstellbar auf Zwischenstecker |
 | Gruppen | Eigene Rollläden oder Schalter |
 
-Bei commeo und Gruppen kommen die Namen aus dem Home Server. Neu eingelernte Geräte erscheinen von selbst. Benennst du eine Gruppe oder den Home Server um, übernimmt Home Assistant den Namen von selbst. Bei umbenannten commeo Geräten musst du die Integration neu laden.
+Bei commeo und Gruppen kommen die Namen aus dem Home Server. Neu eingelernte Geräte erscheinen von selbst. Benennst du eine Gruppe oder den Home Server um, übernimmt Home Assistant den Namen von selbst. Bei umbenannten commeo Geräten musst du die Integration neu laden. Der neue Name erscheint dann nach etwa einer Minute.
 
 Zu jedem commeo Antrieb gibt es Meldungen für Funkverbindung, Hindernis und Überlastung, Tasten für Position 1 und 2 und den Automatikbetrieb. Selten gebrauchte Entitäten sind zunächst deaktiviert.
 

@@ -111,6 +111,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> boo
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Only now, because a new device gets its name together with its entities
     _async_watch_travel_times(hass, entry)
+    entry.async_create_background_task(
+        hass, coordinator.async_check_remembered(), f"{DOMAIN} details"
+    )
     return True
 
 

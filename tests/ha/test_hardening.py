@@ -17,8 +17,11 @@ from custom_components.selve_home_server.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_FINAL_WRITE,
+    EVENT_HOMEASSISTANT_STOP,
+)
+from homeassistant.core import CoreState, HomeAssistant
 from tests.gateway import PASSWORD, Gateway
 
 from .common import Find, Setup, call, refresh
@@ -365,3 +368,87 @@ async def test_lost_connection_is_logged(caplog: pytest.LogCaptureFixture) -> No
     assert "ended" not in caplog.text
     protocol.connection_lost(OSError("gone"))
     assert "ended: gone" in caplog.text
+
+
+async def shut_down(hass: HomeAssistant) -> None:
+    """End Home Assistant as far as an integration notices it."""
+    hass.set_state(CoreState.stopping)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    await write_all(hass)
+
+
+async def test_restart_stops_a_timed_movement(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Home Assistant does not unload anything when it ends, so nobody else would."""
+    entry = await setup(travel())
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    await asyncio.sleep(1)
+    await shut_down(hass)
+    assert names(gateway) == ["moveDown", "stop"]
+    # The stop was in time, so the position is still known after the restart
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"][IVEO]
+    assert stored["position"] == pytest.approx(95, abs=2)
+
+
+@pytest.mark.parametrize(
+    ("service", "commands", "position"),
+    [(None, [], 100), ("cover.close_cover", ["moveDown"], 0)],
+)
+async def test_restart_stops_nothing_else(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    hass_storage: dict[str, Any],
+    service: str | None,
+    commands: list[str],
+    position: int,
+) -> None:
+    """A stop could move a motor that stands still to its intermediate position."""
+    entry = await setup(travel())
+    if service is not None:
+        await call(hass, service, entity_id("cover", IVEO))
+    await shut_down(hass)
+    assert names(gateway) == commands
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"][IVEO]
+    assert stored["position"] == position
+
+
+@pytest.mark.parametrize(("mode", "position"), [("http_500", 0), ("slow", None)])
+async def test_restart_although_the_stop_fails(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    hass_storage: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    position: int | None,
+) -> None:
+    """The end of Home Assistant does not wait for long.
+
+    Without a stop, the motor goes on to its end. If there was no answer in time, nobody
+    knows if it has got the stop.
+    """
+    entry = await setup(travel())
+    cover = entity_id("cover", IVEO)
+    await call(hass, "cover.set_cover_position", cover, position=40)
+    if mode == "slow":
+        gateway.delay = 1.5
+    else:
+        gateway.mode = mode
+    started = monotonic()
+    with patch(f"{COVER}.SHUTDOWN_STOP_TIMEOUT", 0.2):
+        await shut_down(hass)
+    assert monotonic() - started < 1
+    assert f"{cover} was not stopped before Home Assistant ended" in caplog.text
+    assert "Traceback" not in caplog.text
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"][IVEO]
+    assert stored["position"] == position

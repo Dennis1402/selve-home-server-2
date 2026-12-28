@@ -15,6 +15,7 @@ from custom_components.selve_home_server.const import (
     ISSUE_HIDDEN_TRAVEL_TIMES,
     SERVICE_CLEAR_SAVED_POSITION,
 )
+from custom_components.selve_home_server.models import SUBSTITUTE_NAME
 
 FOLDER = Path(sensor.__file__).parent
 
@@ -52,6 +53,14 @@ def test_every_control_has_an_icon(platform: str) -> None:
     """Without a device class, there is only a generic icon."""
     names = load("translations/en.json")["entity"][platform]
     assert names.keys() <= load("icons.json")["entity"][platform].keys()
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_substitute_names_are_recognized(language: str) -> None:
+    """At the start, such a name must not be taken for that of the server."""
+    for key, texts_of in load(f"translations/{language}.json")["device"].items():
+        name = texts_of["name"].format(system="commeo", number="01")
+        assert name.startswith(SUBSTITUTE_NAME), key
 
 
 def test_descriptions_are_translated() -> None:

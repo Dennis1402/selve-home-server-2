@@ -63,6 +63,9 @@ AWNING_PROFILES = frozenset(
 # Profiles 0-15 are motors, 16-31 are switching actuators.
 FIRST_SWITCH_PROFILE = 16
 
+# What the name of a commeo device without one starts with, in every language
+SUBSTITUTE_NAME = "commeo "
+
 # Hardware type (``dev``) of the plug in the API documentation. The profile alone
 # does not identify a plug, because it only tells how the plug is used: the one in
 # the documentation has the profile LIGHT_NIGHT.
@@ -314,6 +317,18 @@ def device_key(raw: Mapping[str, Any]) -> str | None:
     if kind in SelveSystem:
         return f"{kind.lower()}_{address}"
     return None
+
+
+def needs_details(raw: Mapping[str, Any]) -> bool:
+    """Return True if only ``GetConfig`` tells what a commeo device is.
+
+    A plug has the same profile as other switching actuators, and an old firmware may
+    not send the profile at all.
+    """
+    if to_int(raw.get("deviceType")) == 1:
+        return False
+    profile = to_int(raw.get("eType"))
+    return profile is None or profile >= FIRST_SWITCH_PROFILE
 
 
 def parse_details(raw: Mapping[str, Any]) -> DeviceDetails:

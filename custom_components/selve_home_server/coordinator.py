@@ -66,6 +66,7 @@ from .const import (
     STOP_WINDOW,
 )
 from .models import (
+    SUBSTITUTE_NAME,
     DeviceDetails,
     DeviceKind,
     GatewayInfo,
@@ -73,6 +74,7 @@ from .models import (
     SelveDevice,
     SelveSystem,
     device_key,
+    needs_details,
     parse_states,
 )
 from .travel import TravelEstimator, TravelTimes, clean_storage
@@ -226,6 +228,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self.client = client
         self.raw_states: list[Any] = []
         self._details: dict[str, DeviceDetails] = {}
+        # The addresses of devices whose details come from the last start
+        self._remembered: dict[str, str] = {}
         self._group_names: dict[str, str] = {}
         self._attempts: dict[str, int] = {}
         self._next_attempts: dict[str, float] = {}
@@ -570,6 +574,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         If the server does not answer, the rest has to wait for the next update.
         Otherwise a slow server would hold up the start for minutes. A device that
         still has no name is asked again later, with growing pauses.
+
+        Each question takes about a second. So at the start, a device that is already
+        known does not wait for it, see ``async_check_remembered``.
         """
         for raw in self.raw_states:
             if not isinstance(raw, Mapping) or raw.get("type") != SelveSystem.COMMEO:
@@ -577,6 +584,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if (key := device_key(raw)) is None or key in self._details:
                 continue
             if monotonic() < self._next_attempts.get(key, 0.0):
+                continue
+            if (known := self._remember_details(key, raw)) is not None:
+                self._details[key] = known
+                self._remembered[key] = str(raw["adr"])
                 continue
             await self._async_let_stops_pass(give_up)
             try:
@@ -596,6 +607,45 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             self._next_attempts.pop(key, None)
             # After the first update, the device may already exist without its name
             if self.data is not None:
+                self._async_update_device(key, details.name, details.firmware)
+
+    def _remember_details(
+        self, key: str, raw: Mapping[str, Any]
+    ) -> DeviceDetails | None:
+        """Return what Home Assistant knows of a device since the last start."""
+        # After the first update, a question no longer holds up the start
+        if self.data or needs_details(raw):
+            return None
+        device = self._registered_device(key)
+        if device is None or not device.name or device.name.startswith(SUBSTITUTE_NAME):
+            return None
+        return DeviceDetails(name=device.name, firmware=device.sw_version)
+
+    async def async_check_remembered(self) -> None:
+        """Ask for the details that were remembered, because they may have changed.
+
+        This runs in the background until the entry is unloaded. Commands go first.
+        """
+        while self._remembered:
+            key, address = next(iter(self._remembered.items()))
+            await self._async_let_stops_pass(monotonic() + MAX_UPDATE_DELAY)
+            details = None
+            try:
+                details = await self.client.async_get_details(address)
+            except SelveConnectionError:
+                await asyncio.sleep(DETAILS_PAUSE)
+                continue
+            except SelveError as err:
+                # Not the address. What is known stays.
+                _LOGGER.debug("The details of a known device are missing: %s", err)
+            del self._remembered[key]
+            # Not if the device was removed in the meantime
+            if details is not None and (known := self._details.get(key)) is not None:
+                self._details[key] = replace(
+                    details,
+                    name=details.name or known.name,
+                    firmware=details.firmware or known.firmware,
+                )
                 self._async_update_device(key, details.name, details.firmware)
 
     def _delay_details(self, key: str) -> None:
@@ -621,17 +671,19 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self, key: str, name: str | None, firmware: str | None = None
     ) -> None:
         """Set what arrived or changed after the device was created."""
-        registry = dr.async_get(self.hass)
-        device = registry.async_get_device_by_identifier(
-            (DOMAIN, f"{self.config_entry.unique_id}_{key}"),
-            self.config_entry.entry_id,
-        )
-        if device is not None:
-            registry.async_update_device(
+        if (device := self._registered_device(key)) is not None:
+            dr.async_get(self.hass).async_update_device(
                 device.id,
                 name=name or device.name,
                 sw_version=firmware or device.sw_version,
             )
+
+    def _registered_device(self, key: str) -> dr.DeviceEntry | None:
+        """Return the entry of a device in the registry of Home Assistant."""
+        return dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, f"{self.config_entry.unique_id}_{key}"),
+            self.config_entry.entry_id,
+        )
 
     @callback
     def async_set_iveo_type(self, key: str, kind: DeviceKind) -> None:

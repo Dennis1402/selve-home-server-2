@@ -17,7 +17,8 @@ from homeassistant.components.cover import (
     CoverEntity,
     CoverEntityFeature,
 )
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
@@ -34,6 +35,7 @@ from .const import (
     MAX_STOP_LEAD,
     MAX_TRAVEL_TIME,
     MIN_TRAVEL_TIME,
+    SHUTDOWN_STOP_TIMEOUT,
     UNLOAD_STOP_TIMEOUT,
 )
 from .coordinator import Motor, SelveConfigEntry, SelveCoordinator
@@ -108,6 +110,23 @@ def device_class_of(device: SelveDevice) -> CoverDeviceClass:
 def _end_of(direction: int) -> int:
     """Return the position at the end of a direction."""
     return 100 if direction == OPENING else 0
+
+
+def _run_state_to(target: int, member: SelveDevice) -> RunState | None:
+    """Return how a member of a group moves to a position, as SELVE counts it.
+
+    Without a reported position, its movement is calculated instead.
+    """
+    if member.position is None:
+        return member.run_state
+    if member.position == target:
+        return RunState.STOPPED
+    return RunState.MOVING_UP if target < member.position else RunState.MOVING_DOWN
+
+
+def _stopped(member: SelveDevice) -> RunState | None:
+    """Return the state of a member after a stop, with the same exception."""
+    return member.run_state if member.position is None else RunState.STOPPED
 
 
 class SelveBaseCover(SelveEntity, CoverEntity):
@@ -211,6 +230,11 @@ class SelveCover(SelveBaseCover):
         self._is_removed = False
         self.async_on_remove(
             self.coordinator.async_register_motor(self.device_key, self)
+        )
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                EVENT_HOMEASSISTANT_STOP, self._async_stop_before_shutdown
+            )
         )
 
     @property
@@ -856,6 +880,25 @@ class SelveCover(SelveBaseCover):
                     str(err) or type(err).__name__,
                 )
 
+    async def _async_stop_before_shutdown(self, _event: Event) -> None:
+        """Stop a timed movement, because nobody ends it while Home Assistant is off.
+
+        Entities are not removed then. Unlike after a removal, the position is still
+        known, because the movement is followed until the stop is answered.
+        """
+        if self._cancel_timed_stop is None:
+            return
+        try:
+            async with asyncio.timeout(SHUTDOWN_STOP_TIMEOUT):
+                await self.async_stop_cover()
+        except (HomeAssistantError, TimeoutError) as err:
+            _LOGGER.warning(
+                "%s was not stopped before Home Assistant ended, and may go on to its "
+                "end: %s",
+                self.entity_id,
+                str(err) or type(err).__name__,
+            )
+
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
         """Keep running when the entity is renamed (Home Assistant 2026.11)."""
@@ -971,7 +1014,9 @@ class SelveCoverGroup(SelveBaseCover):
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop all members."""
-        await self.coordinator.async_send_command(self.device, CMD_STOP)
+        await self.coordinator.async_send_command(
+            self.device, CMD_STOP, run_state=_stopped
+        )
         self.coordinator.async_group_moved(self.device, RunState.STOPPED)
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
@@ -980,7 +1025,10 @@ class SelveCoverGroup(SelveBaseCover):
         if self.device.has_feedback:
             position = self._convert(target)
             await self.coordinator.async_send_command(
-                self.device, CMD_MOVE_TO, position
+                self.device,
+                CMD_MOVE_TO,
+                position,
+                run_state=partial(_run_state_to, position),
             )
             self.coordinator.async_group_moved_to(self.device, position)
             self.async_write_ha_state()
@@ -1015,6 +1063,9 @@ class SelveCoverGroup(SelveBaseCover):
 
     async def _async_run(self, direction: int) -> None:
         command, run_state = self._movement(direction)
-        await self.coordinator.async_send_command(self.device, command)
+        end = 0 if run_state is RunState.MOVING_UP else 100
+        await self.coordinator.async_send_command(
+            self.device, command, run_state=partial(_run_state_to, end)
+        )
         self.coordinator.async_group_moved(self.device, run_state)
         self.async_write_ha_state()
