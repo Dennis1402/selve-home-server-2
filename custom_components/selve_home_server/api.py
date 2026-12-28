@@ -30,7 +30,9 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+# The connection has its own, shorter limit. Only then does aiohttp tell a connection
+# that was never built apart from an answer that did not arrive in time.
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10, connect=5)
 # A Home Server with many devices sends less than a tenth of this
 MAX_RESPONSE_SIZE = 1024 * 1024
 # An error text is searched for the password before it is shortened to MAX_TEXT. This is

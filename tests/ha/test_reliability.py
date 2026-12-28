@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from typing import Any
 from unittest.mock import patch
 
 import aiohttp
@@ -125,12 +126,17 @@ async def test_connect_timeout_keeps_the_position(
     """A connection that is not built in time has sent nothing."""
     entry = await setup(TRAVEL)
     cover = entity_id("cover", IVEO)
+    client = entry.runtime_data.client
+    client._timeout = aiohttp.ClientTimeout(total=2, connect=0.2)
+    # Another address, so that no open connection is reused
+    client.host = "127.0.0.1:9"
+
+    async def hang(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(30)
+
+    # The connection is never built, so the command does not leave Home Assistant
     with (
-        patch.object(
-            entry.runtime_data.client,
-            "_async_exchange",
-            side_effect=aiohttp.ConnectionTimeoutError(),
-        ),
+        patch.object(client._session.connector, "_wrap_create_connection", hang),
         pytest.raises(HomeAssistantError),
     ):
         await call(hass, "cover.set_cover_position", cover, position=50)

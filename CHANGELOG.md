@@ -4,7 +4,7 @@ The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list 
 
 ## 1.8.1
 
-- If the Home Server does not answer a command in time, the command may still have reached the motor. An iveo cover that was sent to a position such as 50 % is then stopped, and its position is unknown until the next full run. Before, it could go on to its end.
+- If the Home Server does not answer a command in time, the command may still have reached the motor. A connection that could not be built in time does not count, because then nothing was sent. An iveo cover that was sent to a position such as 50 % is then stopped, and its position is unknown until the next full run. Before, it could go on to its end.
 - After a slow or missing answer, the integration asks less often for half a minute, even if the next answer is fast. Before, one fast answer was enough to ask every 2 seconds again.
 - If the Home Server does not answer for a moment, the integration checks again that it is the same server. Before, another server at the same address could be used for up to five minutes. An answer that does not contain the known address of the server is not taken as another server.
 - If a cover of an iveo group is disabled, the group still shows the position after the group has moved. Before, the old position of that cover stayed.
