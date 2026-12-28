@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from time import perf_counter
 from typing import Any
@@ -103,7 +104,7 @@ def test_senseless_numbers(value: Any) -> None:
         'aA1!\\"%ö &' * 13,
     ],
 )
-async def test_password_is_redacted_in_every_form(password: str) -> None:
+def test_password_is_redacted_in_every_form(password: str) -> None:
     """The server may repeat it plain, in a URL, in an object, or in a mixture."""
     url = str(URL("http://host/cmd").with_query({"auth": password}))
     payloads: list[Any] = [
@@ -114,16 +115,21 @@ async def test_password_is_redacted_in_every_form(password: str) -> None:
         {"msg": f"<{url}>"},
         {"msg": f"<{json.dumps(password)[1:-1]}>"},
     ]
-    async with aiohttp.ClientSession() as session:
-        client = SelveClient(session, "192.0.2.1", password)
-        for payload in payloads:
-            with pytest.raises(SelveError) as error:
-                parse_response(json.dumps({"XC_ERR": payload}))
-            message = client._redact(str(error.value))
-            shown = message.partition("<")[2].partition(">")[0]
-            assert shown.removeprefix("http://host/cmd?auth=").strip(" +") == "***", (
-                message
-            )
+
+    async def check() -> None:
+        async with aiohttp.ClientSession() as session:
+            client = SelveClient(session, "192.0.2.1", password)
+            for payload in payloads:
+                with pytest.raises(SelveError) as error:
+                    parse_response(json.dumps({"XC_ERR": payload}))
+                message = client._redact(str(error.value))
+                shown = message.partition("<")[2].partition(">")[0]
+                assert (
+                    shown.removeprefix("http://host/cmd?auth=").strip(" +") == "***"
+                ), message
+
+    # Plain pytest without an async plugin runs this test as well
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("password", ["simple", "a/b<c>&'d", "back\\slash/u1"])
