@@ -280,7 +280,9 @@ async def test_state_is_fetched_after_a_failed_command(  # noqa: PLR0917
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
     await hass.async_block_till_done()
     assert gateway.count("GetStates") == before + 1
-    assert coordinator.update_interval.total_seconds() == 2
+    # A server that drops the connection is asked less often for a while
+    expected = 10 if failure == "drop" else 2
+    assert coordinator.update_interval.total_seconds() == expected
 
 
 async def test_failed_command_moves_the_motor(
@@ -474,7 +476,11 @@ async def test_slow_server_is_asked_less_often(
         gateway.delay = delay
         await refresh(hass, entry)
         intervals.append(entry.runtime_data.update_interval.total_seconds())
-    assert intervals == [2, 10, 2]
+    # A fast answer does not end the pause, because the server can still be busy
+    assert intervals == [2, 10, 10]
+    entry.runtime_data._busy_until = 0
+    await refresh(hass, entry)
+    assert entry.runtime_data.update_interval.total_seconds() == 2
 
 
 async def test_notice_waits_for_a_busy_server(

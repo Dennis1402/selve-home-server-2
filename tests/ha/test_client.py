@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import traceback
+from typing import Any
 from unittest.mock import patch
 
 import aiohttp
@@ -180,6 +181,31 @@ async def test_timeout_does_not_block_the_next_request(
     assert [type(result) for result in results] == [SelveConnectionError] * 2
     gateway.mode = None
     await asyncio.wait_for(client.async_get_states(), 1)
+
+
+async def test_connect_timeout_means_nothing_was_sent(
+    hass: HomeAssistant, gateway: Gateway
+) -> None:
+    """A connection that is not built in time has not carried the command."""
+
+    async def hang(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(30)
+
+    session = async_get_clientsession(hass)
+    # Another address, so that no open connection is reused
+    client = SelveClient(
+        session,
+        "127.0.0.1:9",
+        PASSWORD,
+        aiohttp.ClientTimeout(total=2, connect=0.2),
+    )
+    with (
+        patch.object(session.connector, "_wrap_create_connection", hang),
+        pytest.raises(SelveConnectionError) as error,
+    ):
+        await client.async_send_command("01", "moveDown")
+    assert not error.value.outcome_unknown
+    assert gateway.commands == []
 
 
 async def test_step_is_never_sent_twice(gateway: Gateway, client: SelveClient) -> None:

@@ -30,7 +30,9 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+# The connection has its own, shorter limit. Only then does aiohttp tell a connection
+# that was never built apart from an answer that did not arrive in time.
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10, connect=5)
 # A Home Server with many devices sends less than a tenth of this
 MAX_RESPONSE_SIZE = 1024 * 1024
 # An error text is searched for the password before it is shortened to MAX_TEXT. This is
@@ -71,7 +73,16 @@ class SelveHostError(SelveError):
 
 
 class SelveConnectionError(SelveError):
-    """The Home Server cannot be reached."""
+    """The Home Server cannot be reached.
+
+    ``outcome_unknown`` is True if the request was sent and may have been carried
+    out, for example because the answer did not arrive in time.
+    """
+
+    def __init__(self, message: str, *, outcome_unknown: bool = False) -> None:
+        """Note whether the request may have been carried out."""
+        super().__init__(message)
+        self.outcome_unknown = outcome_unknown
 
 
 class SelveAuthError(SelveError):
@@ -475,16 +486,15 @@ class SelveClient:
                     raise SelveSupersededError("a newer command has replaced it")
                 if on_send is not None:
                     on_send()
-                try:
-                    status, text = await self._async_exchange(method, path, query, body)
-                except (aiohttp.ClientError, OSError) as err:
-                    # If a newer command waits, the repetition would only hold it up
-                    is_obsolete = is_superseded is not None and is_superseded()
-                    if is_obsolete or not (repeat and _was_dropped(err)):
-                        raise
-                    if on_send is not None:
-                        on_send()
-                    status, text = await self._async_exchange(method, path, query, body)
+                status, text = await self._async_exchange_or_repeat(
+                    method,
+                    path,
+                    query,
+                    body,
+                    repeat=repeat,
+                    is_superseded=is_superseded,
+                    on_send=on_send,
+                )
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as err:
             # "from None", because the original error can contain the URL and with
             # it the password
@@ -507,6 +517,37 @@ class SelveClient:
             if address := query.get("adr"):
                 message = re.sub(re.escape(address), "***", message, flags=re.I)
             raise type(err)(message[:MAX_TEXT]) from None
+
+    async def _async_exchange_or_repeat(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, str],
+        body: Mapping[str, Any] | None,
+        *,
+        repeat: bool,
+        is_superseded: Callable[[], bool] | None,
+        on_send: Callable[[], None] | None,
+    ) -> tuple[int, str]:
+        """Send one request, and once more if the server dropped the connection."""
+        try:
+            return await self._async_exchange(method, path, query, body)
+        except (TimeoutError, aiohttp.ClientError, OSError) as err:
+            # If a newer command waits, the repetition would only hold it up
+            is_obsolete = is_superseded is not None and is_superseded()
+            if is_obsolete or not (repeat and _was_dropped(err)):
+                raise SelveConnectionError(
+                    type(err).__name__, outcome_unknown=not _never_sent(err)
+                ) from None
+        if on_send is not None:
+            on_send()
+        try:
+            return await self._async_exchange(method, path, query, body)
+        except (TimeoutError, aiohttp.ClientError, OSError) as again:
+            # The first attempt was sent, and the connection dropped
+            raise SelveConnectionError(
+                type(again).__name__, outcome_unknown=True
+            ) from None
 
     async def _async_exchange(
         self,
@@ -535,4 +576,12 @@ def _was_dropped(err: Exception) -> bool:
     """Return True if the server closed the connection instead of answering."""
     return isinstance(
         err, (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError, ConnectionError)
-    ) and not isinstance(err, aiohttp.ClientConnectorError)
+    ) and not _never_sent(err)
+
+
+def _never_sent(err: Exception) -> bool:
+    """Return True if the request did not leave Home Assistant."""
+    # A timeout while the connection is built means nothing was sent yet
+    return isinstance(
+        err, (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+    )

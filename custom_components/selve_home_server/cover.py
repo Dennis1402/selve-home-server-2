@@ -24,7 +24,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
-from .api import SelveError, SelveSupersededError
+from .api import SelveConnectionError, SelveError, SelveSupersededError
 from .const import (
     CMD_DOWN,
     CMD_MOVE_TO,
@@ -97,6 +97,12 @@ async def async_setup_entry(
             yield SelveCover(coordinator, device)
 
     async_add_devices(entry, async_add_entities, create)
+
+
+def _may_have_arrived(err: BaseException) -> bool:
+    """Return True if a command failed without telling whether the motor got it."""
+    cause = err.__cause__
+    return isinstance(cause, SelveConnectionError) and cause.outcome_unknown
 
 
 def device_class_of(device: SelveDevice) -> CoverDeviceClass:
@@ -496,6 +502,10 @@ class SelveCover(SelveBaseCover):
                 answer_time = await self._async_send_instead(
                     command, is_timed=True, run_state=run_state
                 )
+            except HomeAssistantError as err:
+                if _may_have_arrived(err) and not self._is_removed:
+                    await self._async_stop_unknown_movement()
+                raise
             finally:
                 self._open_timed_moves -= 1
         if self._is_removed:
@@ -506,6 +516,22 @@ class SelveCover(SelveBaseCover):
         if target is not None:
             self._stop_lead = min(answer_time, MAX_STOP_LEAD)
             self._plan_stop(max(0.0, duration - self._stop_lead))
+
+    async def _async_stop_unknown_movement(self) -> None:
+        """Stop a motor whose timed movement may have started without an answer.
+
+        Nobody knows when it started, so its position is unknown afterwards.
+        """
+        self.coordinator.async_forget_position(self.device_key)
+        try:
+            async with asyncio.timeout(UNLOAD_STOP_TIMEOUT):
+                await self.coordinator.async_stop_timed_movement(self.device, None)
+        except (SelveError, TimeoutError) as err:
+            _LOGGER.warning(
+                "%s may have started, but was not stopped: %s",
+                self.entity_id,
+                str(err) or type(err).__name__,
+            )
 
     @callback
     def _plan_stop(self, delay: float, plan_id: int | None = None) -> None:
@@ -560,8 +586,11 @@ class SelveCover(SelveBaseCover):
             answer_time = await self._async_deliver(
                 command, is_timed=is_timed, **expected
             )
-        except (HomeAssistantError, asyncio.CancelledError):
-            if self._is_stop_open and self._latest_command == this_command:
+        except (HomeAssistantError, asyncio.CancelledError) as err:
+            if _may_have_arrived(err):
+                # The motor may already be on its new way, so the old stop is wrong
+                self._is_stop_open = False
+            elif self._is_stop_open and self._latest_command == this_command:
                 self._restore_planned_stop()
             raise
         # The old plans end only now, like a stop that was planned in the meantime

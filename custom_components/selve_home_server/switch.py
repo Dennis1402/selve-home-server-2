@@ -9,7 +9,7 @@ from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from .const import CMD_AUTOMATIC, CMD_MANUAL, CMD_OFF, CMD_ON
 from .coordinator import SelveConfigEntry, SelveCoordinator
@@ -57,6 +57,18 @@ async def async_setup_entry(
     async_add_devices(entry, async_add_entities, create)
 
 
+class _AssumedState(ExtraStoredData):
+    """The last state that Home Assistant told an iveo switch."""
+
+    def __init__(self, is_on: bool) -> None:
+        """Remember the state."""
+        self._is_on = is_on
+
+    def as_dict(self) -> dict[str, bool]:
+        """Return the state for the storage."""
+        return {"assumed_on": self._is_on}
+
+
 class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
     """A plug, a switching actuator, or a group of them."""
 
@@ -80,11 +92,31 @@ class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
         await super().async_added_to_hass()
         if self.device.has_feedback or self.device_key in self._assumed:
             return
-        last = await self.async_get_last_state()
-        if last is not None and last.state in (STATE_ON, STATE_OFF):
-            self._assumed[self.device_key] = last.state == STATE_ON
+        restored = await self._async_restored_state()
+        if restored is not None:
+            self._assumed[self.device_key] = restored
             # A group that was added earlier shows it as well
             self.coordinator.async_update_listeners()
+
+    async def _async_restored_state(self) -> bool | None:
+        """Return the state from the previous run, even if it was unavailable."""
+        if (extra := await self.async_get_last_extra_data()) is not None:
+            value = extra.as_dict().get("assumed_on")
+            if isinstance(value, bool):
+                return value
+        last = await self.async_get_last_state()
+        if last is not None and last.state in (STATE_ON, STATE_OFF):
+            return last.state == STATE_ON
+        return None
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData | None:
+        """Keep the assumed state, which the shown state loses while unavailable."""
+        if self.device.has_feedback:
+            return None
+        if (assumed := self._assumed.get(self.device_key)) is None:
+            return None
+        return _AssumedState(assumed)
 
     @property
     def _assumed(self) -> dict[str, bool]:

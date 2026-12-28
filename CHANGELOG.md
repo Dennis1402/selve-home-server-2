@@ -2,6 +2,16 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.1
+
+- If the Home Server does not answer a command in time, the command may still have reached the motor. A connection that could not be built in time does not count, because then nothing was sent. An iveo cover that was sent to a position such as 50 % is then stopped, and its position is unknown until the next full run. Before, it could go on to its end.
+- After a slow or missing answer, the integration asks less often for half a minute, even if the next answer is fast. Before, one fast answer was enough to ask every 2 seconds again.
+- If the Home Server does not answer for a moment, the integration checks again that it is the same server. Before, another server at the same address could be used for up to five minutes. An answer that does not contain the known address of the server is not taken as another server.
+- If a cover of an iveo group is disabled, the group still shows the position after the group has moved. Before, the old position of that cover stayed.
+- An iveo switch keeps its last state after a restart, even if it was unavailable when Home Assistant saved it.
+- If the ports for change notices are busy at the start, the integration opens them again by itself. Before, only a reload helped.
+- The tests now also cover the option that turns the state of commeo switches around, and a command that the server rejects because of the password.
+
 ## 1.8.0
 
 - The buttons **Save as position 1** and **Save as position 2** are now enabled from the start for all covers. Before, they were disabled at first for commeo. If your commeo covers were added with an older version, their buttons stay as they are, so enable them once on the device page.
