@@ -37,13 +37,12 @@ BLIND = "cm_00000070"
 
 
 def enable_motor_positions(hass: HomeAssistant, *devices: str) -> None:
-    """Enable what is disabled at first, because commeo motors save by themselves."""
+    """Enable the sensors that are disabled at first."""
     for device in devices:
         for slot in (1, 2):
-            for platform, key in (("button", "save_position"), ("sensor", "position")):
-                er.async_get(hass).async_get_or_create(
-                    platform, DOMAIN, f"{MAC}_{device}_{key}_{slot}", disabled_by=None
-                )
+            er.async_get(hass).async_get_or_create(
+                "sensor", DOMAIN, f"{MAC}_{device}_position_{slot}", disabled_by=None
+            )
 
 
 async def test_unsaved_position_cannot_be_used(
@@ -563,8 +562,8 @@ async def test_one_entity_for_each_position(
 ) -> None:
     """The device page shows each position once, in the right section.
 
-    Where the motor saves its positions, they start disabled like the save buttons.
-    Otherwise, they would stay unknown.
+    Where the motor saves its positions, they start disabled, because they stay unknown
+    until one is saved with Home Assistant. The buttons are always there.
     """
     await setup()
     registry = er.async_get(hass)
@@ -576,12 +575,13 @@ async def test_one_entity_for_each_position(
             entity = registry.async_get(entity_id(platform, f"{key}_position_{slot}"))
             assert entity is not None
             assert entity.entity_category is category
-            save = registry.async_get(
-                entity_id("button", f"{key}_save_position_{slot}")
-            )
-            assert save is not None
-            is_disabled = key == SHUTTER
-            assert entity.disabled is save.disabled is is_disabled
+            assert entity.disabled is (key == SHUTTER)
+            for name in ("go", "save"):
+                button = registry.async_get(
+                    entity_id("button", f"{key}_{name}_position_{slot}")
+                )
+                assert button is not None
+                assert not button.disabled
             unique_id = f"{MAC}_{key}_position_{slot}"
             assert registry.async_get_entity_id(other, DOMAIN, unique_id) is None
 

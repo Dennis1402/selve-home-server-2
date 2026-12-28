@@ -94,16 +94,28 @@ async def test_one_task_opens_all_lost_ports(
 
 
 @pytest.mark.parametrize("reason", ["port", "address"])
-async def test_attempts_are_limited(
+async def test_attempts_never_end(
     hass: HomeAssistant,
     listener: ChangeListener,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     reason: str,
 ) -> None:
-    """Polling goes on without the notices, so nobody has to try forever."""
+    """A network that is back after hours must not need a reload.
+
+    After the quick attempts, there are only a few, and this is logged once.
+    """
     caplog.set_level(logging.DEBUG, push.__name__)
     monkeypatch.setattr(push, "MAX_RECONNECTS", 3)
+    monkeypatch.setattr(push, "RECOVERY_DELAY", 0.03)
+    delays: list[float] = []
+    delay_of = push.reconnect_delay
+
+    def note(attempt: int) -> float:
+        delays.append(delay_of(attempt))
+        return delays[-1]
+
+    monkeypatch.setattr(push, "reconnect_delay", note)
     failing: Any = (
         patch.object(push, "_create_socket", side_effect=OSError("in use"))
         if reason == "port"
@@ -111,12 +123,17 @@ async def test_attempts_are_limited(
     )
     with failing as attempts:
         lose(listener, BROADCAST_PORT)
-        await wait_until(lambda: "given up" in caplog.text)
-        await asyncio.sleep(0.1)
-        assert attempts.call_count == 3
-    assert listener._transports.keys() == {MULTICAST_PORT}
-    assert listener._task is not None
-    assert listener._task.done()
+        await wait_until(lambda: attempts.call_count >= 6)
+        task = listener._task
+        assert task is not None
+        assert not task.done()
+        assert listener._transports.keys() == {MULTICAST_PORT}
+    await wait_until(lambda: listener._transports.keys() == PORTS)
+    await wait_until(task.done)
+    # The same task did all of it
+    assert listener._task is task
+    assert delays[:6] == [0.02, 0.04, 0.08, 0.03, 0.03, 0.03]
+    assert caplog.text.count("less often") == 1
 
 
 async def test_port_that_is_lost_again_and_again(
@@ -124,6 +141,7 @@ async def test_port_that_is_lost_again_and_again(
 ) -> None:
     """A port that opens, but does not stay open, does not start the count again."""
     monkeypatch.setattr(push, "MAX_RECONNECTS", 2)
+    monkeypatch.setattr(push, "RECOVERY_DELAY", 60)
     for _ in range(2):
         lose(listener, BROADCAST_PORT)
         await wait_until(lambda: BROADCAST_PORT not in listener._transports)
@@ -131,10 +149,31 @@ async def test_port_that_is_lost_again_and_again(
     lose(listener, BROADCAST_PORT)
     await asyncio.sleep(0.2)
     assert BROADCAST_PORT not in listener._transports
-    # After a long time without a problem, it does
+    task = listener._task
+    # After a long time without a problem, it does. This also ends the long pause, and
+    # there is still only one task.
     listener._opened -= push.MAX_RECONNECT_DELAY + 1
     lose(listener, MULTICAST_PORT)
     await wait_until(lambda: listener._transports.keys() == PORTS)
+    assert listener._task is task
+
+
+async def test_stopping_during_the_long_pause(
+    hass: HomeAssistant, listener: ChangeListener, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After unloading, even the rare attempts are over."""
+    monkeypatch.setattr(push, "MAX_RECONNECTS", 0)
+    monkeypatch.setattr(push, "RECOVERY_DELAY", 60)
+    lose(listener, *PORTS)
+    await wait_until(lambda: listener._lost == PORTS)
+    task = listener._task
+    assert task is not None
+    await asyncio.sleep(0)
+    assert not task.done()
+    listener.async_stop()
+    await asyncio.wait({task}, timeout=2)
+    assert task.cancelled()
+    assert listener._transports == {}
 
 
 async def test_stopping_ends_the_attempts(

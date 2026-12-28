@@ -358,6 +358,9 @@
     "refresh_failed": {
       "message": "Der aktuelle Zustand konnte nicht vom Home Server abgefragt werden. Versuche es noch einmal."
     },
+    "shutting_down": {
+      "message": "Home Assistant wird gerade beendet, deshalb ist der Antrieb nicht gefahren. Niemand könnte ihn an seiner Position stoppen."
+    },
     "storage_failed": {
       "message": "Der Wert konnte nicht gespeichert werden, deshalb bleibt der alte. Details stehen im Protokoll."
     },

@@ -71,9 +71,9 @@ def test_forged_replies_do_not_replace_the_real_one() -> None:
 
 
 def test_pauses_before_a_lost_port_is_opened_again() -> None:
-    """They double up to a limit."""
-    pauses = [reconnect_delay(attempt) for attempt in range(10)]
-    assert pauses == [5, 10, 20, 40, 80, 160, 300, 300, 300, 300]
+    """They double up to a limit. Afterwards, there is one attempt every 15 minutes."""
+    pauses = [reconnect_delay(attempt) for attempt in range(12)]
+    assert pauses == [5, 10, 20, 40, 80, 160, 300, 300, 300, 300, 900, 900]
 
 
 def test_update_budget() -> None:

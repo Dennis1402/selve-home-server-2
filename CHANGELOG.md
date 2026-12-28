@@ -2,6 +2,22 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.0
+
+- The buttons **Save as position 1** and **Save as position 2** are now enabled from the start for all covers. Before, they were disabled at first for commeo. If your commeo covers were added with an older version, their buttons stay as they are, so enable them once on the device page.
+- If Home Assistant ends or restarts while an iveo cover is on its way to a position such as 50 %, the cover is now stopped at once, and its position is still known afterwards. Before, it went on to its end. This also applies to groups, and to a command that is just being sent. If an automation or a script has sent that command, the position can be unknown afterwards. A command to such a position that still waits is no longer sent.
+- The same now applies if you reload or turn off the integration at the very moment when such a command is sent. Before, the cover could still go on to its end.
+- The start is faster if you have many commeo devices, because motors and sensors that are already known no longer wait for their names. If you rename a commeo device on the Home Server and reload the integration, the new name now appears within a minute or so.
+- A commeo group and its covers now show at once that they move or stop. Before, this took until the next update.
+- If you change the entity ID of an iveo cover while it moves, it still stops at its position.
+- If the network ports for change notices are lost, the integration now opens them again by itself. It first tries this with growing pauses, and later every 15 minutes. Before, only a reload helped. The regular updates went on all the time.
+- Error messages now name a command as you know it, such as "Go to position 1", and are completely translated.
+- commeo switching actuators are now shown as switches. Before, some of them were shown as outlets, like plugs.
+- An iveo device or a commeo motor of an unknown type is now called "Motor" instead of "Drive", as in the rest of the integration. In German, the texts now say "Antrieb" for all kinds of covers.
+- The last position and travel times are no longer lost or replaced by older ones if you reload the integration right after a movement, and a deleted integration leaves no file behind.
+- After a reload, an update that was still on its way can no longer bring back old names of the Home Server, its groups or its devices.
+- The password is now also removed from error messages if the Home Server repeats it with further kinds of escaped characters.
+
 ## 1.7.1
 
 This version is about security and stability:

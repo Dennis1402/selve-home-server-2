@@ -336,6 +336,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._saved_revision = 0
         # After unloading, the file belongs to the next coordinator, or is deleted
         self._is_storage_closed = False
+        self._closing: asyncio.Task[None] | None = None
         self._estimators: dict[str, TravelEstimator] = {}
         self.motors: dict[str, Motor] = {}
         self._motors_notice: asyncio.Handle | None = None
@@ -607,6 +608,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     @callback
     def _async_update_hub(self, info: GatewayInfo) -> None:
         """Show a new name or firmware of the server without a reload."""
+        if self._shutdown_requested:
+            return
         registry = dr.async_get(self.hass)
         # Without a name, there is only a substitute
         if info.raw.get("name"):
@@ -653,6 +656,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         known does not wait for it, see ``async_check_remembered``.
         """
         for raw in self.raw_states:
+            if self._shutdown_requested:
+                # The entry was unloaded in the meantime
+                return
             if not isinstance(raw, Mapping) or raw.get("type") != SelveSystem.COMMEO:
                 continue
             if (key := device_key(raw)) is None or key in self._details:
@@ -700,7 +706,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         This runs in the background until the entry is unloaded. Commands go first.
         """
-        while self._remembered:
+        while self._remembered and not self._shutdown_requested:
             key, address = next(iter(self._remembered.items()))
             await self._async_let_stops_pass(monotonic() + MAX_UPDATE_DELAY)
             details = None
@@ -744,7 +750,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def _async_update_device(
         self, key: str, name: str | None, firmware: str | None = None
     ) -> None:
-        """Set what arrived or changed after the device was created."""
+        """Set what arrived or changed after the device was created.
+
+        An update can end after its entry was unloaded. By then, the device belongs to
+        the next coordinator, which may have newer values.
+        """
+        if self._shutdown_requested:
+            return
         if (device := self._registered_device(key)) is not None:
             dr.async_get(self.hass).async_update_device(
                 device.id,
@@ -865,7 +877,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         Return how many seconds the server took to answer.
 
         ``is_timed`` marks a movement that has to be stopped on its way. If its cover is
-        removed before a stop is planned, ``async_stop_for_removal`` knows about it.
+        removed before a stop is planned, ``async_stop_timed_movement`` knows about it.
 
         ``expected`` is what the command changes. A value can be a function of the
         device, because an update may arrive before it is the turn of the command.
@@ -976,10 +988,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Return True while a movement of a motor waits or is on its way."""
         return self._open_movements[key] > 0
 
-    async def async_stop_for_removal(
+    async def async_stop_timed_movement(
         self, device: SelveDevice, plan_id: int | None
-    ) -> None:
-        """Stop a motor whose cover is removed, if it would go on to its end otherwise.
+    ) -> bool:
+        """Stop a motor that nobody would stop later, unless this is needless.
+
+        This is for a cover that is removed, and for the end of Home Assistant. If both
+        happen at once, only the first stop is sent. Return True if it was this one.
 
         ``plan_id`` is that of a planned stop, if there is one. A movement can also be
         on its way without one, because a stop is only planned after its answer. Then
@@ -990,21 +1005,37 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """
         key = device.key
         self._latest_replacing[key] = (next(self._numbers), CMD_STOP, None)
+        before: list[dict[str, int]] = []
 
         def is_needless() -> bool:
             """Tell this only when it is the turn of the stop."""
-            sent = self._latest_sent.get(key, 0)
-            if sent and sent == self._timed_moves.get(key):
+            if before:
+                # It is only repeated
                 return False
+            sent = self._latest_sent.get(key, 0)
+            if sent == self._timed_moves.get(key):
+                return False
+            # The movement may have got its answer, and with it a plan, only just now
+            planned = self._planned_stops.get(key)
+            latest_plan = plan_id if planned is None else planned[0]
             # Otherwise, the motor stands still, or goes to its end as it should
-            return plan_id is None or sent > plan_id
+            return latest_plan is None or sent > latest_plan
+
+        def on_send() -> None:
+            if not before:
+                before.extend(self._note_sent([key]))
 
         try:
             await self.client.async_send_command(
-                device.sid, CMD_STOP, is_superseded=is_needless
+                device.sid, CMD_STOP, is_superseded=is_needless, on_send=on_send
             )
         except SelveSupersededError:
-            return
+            return False
+        except SelveError:
+            # The motor is still on its way, so another stop may follow
+            self._restore_sent(before)
+            raise
+        return True
 
     async def _async_send_or_repeat(
         self,
@@ -1081,6 +1112,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     # behind it, a motor that stands still is better than one that
                     # goes on to its end.
                     self._restore_sent(before[:1])
+                    if is_timed:
+                        # The end of Home Assistant also cancels its scripts. Then a
+                        # stop waits behind this, and has to know that it is needed.
+                        self._timed_moves[device.key] = self._latest_sent[device.key]
                     self._async_lose_track(targets)
                 raise
             return monotonic() - sent
@@ -1309,13 +1344,22 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         A command can get its answer after its entry was unloaded. What it saves then
         would replace newer values, or bring back the file of a deleted entry.
+
+        Whoever calls this again waits for the same write, because the next coordinator
+        reads the file right afterwards.
         """
-        if self._is_storage_closed:
-            return
-        # Before the write, so that nothing is scheduled in the meantime. The last write
-        # waits for one that is already running, so nothing can replace it.
-        self._is_storage_closed = True
-        await self._async_finish(self._async_save_last())
+        if self._closing is None:
+            if self._is_storage_closed:
+                # The file is deleted
+                return
+            # Before the write, so that nothing is scheduled in the meantime. The last
+            # write waits for one that is already running, so nothing can replace it.
+            self._is_storage_closed = True
+            self._closing = self.hass.async_create_task(
+                self._async_save_last(), f"{DOMAIN} storage"
+            )
+        # It goes on if the caller is cancelled, see _async_finish
+        await asyncio.shield(self._closing)
 
     async def _async_save_last(self) -> None:
         """Write what is still waiting, and cancel the timer for it.

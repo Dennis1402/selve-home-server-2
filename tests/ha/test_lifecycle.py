@@ -115,6 +115,78 @@ async def test_closing_cancels_a_timer_with_nothing_new(
     assert hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"] == newer
 
 
+def hold_up_write(coordinator: Any) -> tuple[Any, asyncio.Event, asyncio.Event]:
+    """Return a slow write to the file, and events for its start and for its end."""
+    started, release = asyncio.Event(), asyncio.Event()
+    write = coordinator._store._async_write_data
+
+    async def slow(data: Any) -> None:
+        started.set()
+        await release.wait()
+        await write(data)
+
+    patched = patch.object(coordinator._store, "_async_write_data", slow)
+    return patched, started, release
+
+
+async def test_closing_twice_waits_for_the_same_write(
+    hass: HomeAssistant, setup: Setup, hass_storage: dict[str, Any]
+) -> None:
+    """Otherwise, the next coordinator could read the file before it is written."""
+    entry = await setup(travel())
+    coordinator = entry.runtime_data
+    patched, started, release = hold_up_write(coordinator)
+    with patched:
+        coordinator.async_store_travel(IVEO, position=50)
+        first = hass.async_create_task(coordinator.async_close_storage())
+        await started.wait()
+        # Whoever wanted it first may give up, but the write goes on
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = hass.async_create_task(coordinator.async_close_storage())
+        done, _ = await asyncio.wait({second}, timeout=0.05)
+        assert not done
+        # Too late, because the storage is already being closed
+        store = hass.async_create_task(coordinator.async_store_now(IVEO, position=60))
+        release.set()
+        await second
+        with pytest.raises(HomeAssistantError):
+            await store
+    coordinator.async_store_travel(IVEO, position=70)
+    await coordinator.async_close_storage()
+    assert coordinator._store._delay_handle is None
+    await write_all(hass)
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
+    assert stored[IVEO]["position"] == 50
+
+
+async def test_last_position_survives_a_reload_during_a_write(
+    hass: HomeAssistant, setup: Setup
+) -> None:
+    """The delayed write has begun with an older position, and must not win."""
+    entry = await setup(travel())
+    coordinator = entry.runtime_data
+    patched, started, release = hold_up_write(coordinator)
+    with patched:
+        coordinator.async_store_travel(IVEO, position=50)
+        # As when the timer of the delayed write ends
+        old = hass.async_create_task(coordinator._store._async_handle_write_data())
+        await started.wait()
+        coordinator.async_store_travel(IVEO, position=60)
+        reload = hass.async_create_task(
+            hass.config_entries.async_reload(entry.entry_id)
+        )
+        while not coordinator._is_storage_closed:  # noqa: ASYNC110
+            await asyncio.sleep(0)
+        assert not reload.done()
+        release.set()
+        await old
+        assert await reload
+    assert entry.runtime_data is not coordinator
+    assert entry.runtime_data.estimator(IVEO).position(monotonic()) == 60
+
+
 async def test_failed_setup_leaves_no_timer(
     hass: HomeAssistant, setup: Setup, hass_storage: dict[str, Any]
 ) -> None:

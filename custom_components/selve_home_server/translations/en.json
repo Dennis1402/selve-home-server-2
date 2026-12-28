@@ -358,6 +358,9 @@
     "refresh_failed": {
       "message": "The current state could not be fetched from the Home Server. Try again."
     },
+    "shutting_down": {
+      "message": "Home Assistant is shutting down, so the cover did not move. Nobody could stop it at its position."
+    },
     "storage_failed": {
       "message": "The value could not be saved, so the old one stays. The log has the details."
     },

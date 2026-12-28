@@ -61,7 +61,6 @@ BUTTONS = (
         key="save_position_1",
         translation_key="save_position_1",
         entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
         command=CMD_SAVE_POSITION_1,
         slot=1,
         moves=False,
@@ -70,7 +69,6 @@ BUTTONS = (
         key="save_position_2",
         translation_key="save_position_2",
         entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
         command=CMD_SAVE_POSITION_2,
         slot=2,
         moves=False,
@@ -128,8 +126,6 @@ class SelveButton(SelveEntity, ButtonEntity):
         """Set up the button."""
         super().__init__(coordinator, device, description.key)
         self.entity_description = description
-        if description.slot and coordinator.needs_travel_times(device):
-            self._attr_entity_registry_enabled_default = True
 
     @property
     def available(self) -> bool:

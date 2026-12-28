@@ -8,6 +8,7 @@ as a hint to fetch the state earlier, so the integration works without them.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import socket
@@ -36,10 +37,11 @@ MAX_UPDATES = 10
 SECONDS_PER_UPDATE = 6.0
 
 # Seconds before a lost port is opened again. The pause doubles up to the maximum. After
-# this many attempts in a row, about 25 minutes, only the polling is left.
+# this many attempts in a row, about 25 minutes, there is only one every 15 minutes.
 RECONNECT_DELAY = 5.0
 MAX_RECONNECT_DELAY = 300.0
 MAX_RECONNECTS = 10
+RECOVERY_DELAY = 900.0
 
 
 class UpdateBudget:
@@ -113,6 +115,8 @@ def _create_socket(port: int, group: str | None) -> socket.socket:
 
 def reconnect_delay(attempt: int) -> float:
     """Return the seconds before an attempt, which is counted from 0."""
+    if attempt >= MAX_RECONNECTS:
+        return RECOVERY_DELAY
     return min(RECONNECT_DELAY * 2**attempt, MAX_RECONNECT_DELAY)
 
 
@@ -138,6 +142,8 @@ class ChangeListener:
         self._lost: set[int] = set()
         self._task: asyncio.Task[None] | None = None
         self._attempts = 0
+        # Ends a pause, because the attempts are counted from the start again
+        self._count_restarted = asyncio.Event()
         # When a port was opened last
         self._opened = 0.0
         self._is_stopped = False
@@ -190,6 +196,7 @@ class ChangeListener:
         if monotonic() - self._opened > MAX_RECONNECT_DELAY:
             # The last problem is long over
             self._attempts = 0
+            self._count_restarted.set()
         self._lost.add(port)
         # One task takes care of all ports
         if self._task is None or self._task.done():
@@ -208,11 +215,19 @@ class ChangeListener:
             self._refresh.async_schedule_call()
 
     async def _async_reconnect(self) -> None:
-        """Open the lost ports again, with growing pauses and not forever."""
-        while self._lost and self._attempts < MAX_RECONNECTS:
+        """Open the lost ports again, with growing pauses, until it works."""
+        while self._lost:
+            if self._attempts == MAX_RECONNECTS:
+                _LOGGER.debug("Lost UDP ports for change notices are tried less often")
             delay = reconnect_delay(self._attempts)
             self._attempts += 1
-            await asyncio.sleep(delay)
+            self._count_restarted.clear()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(delay):
+                    await self._count_restarted.wait()
+                # Another port was lost after a long time, so this begins with a short
+                # pause again
+                continue
             # The network may have changed, and with it the address of the server
             if not await self._async_resolve():
                 continue
@@ -221,8 +236,6 @@ class ChangeListener:
                 self._lost.discard(port)
                 if not await self._async_open(port):
                     self._lost.add(port)
-        if self._lost:
-            _LOGGER.debug("Lost UDP ports for change notices are given up")
 
     async def _async_resolve(self) -> bool:
         """Find the address that notices come from. Return False if there is none."""

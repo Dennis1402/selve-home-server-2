@@ -221,6 +221,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bo
     """Unload a config entry."""
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
+    # Before the write, which takes a moment. An update that is still on its way must no
+    # longer change any devices.
+    await entry.runtime_data.async_shutdown()
     await entry.runtime_data.async_close_storage()
     if entry.disabled_by is not None:
         # Nobody can turn on the option now. But a message that the user has ignored is
@@ -236,7 +239,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> No
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
     coordinator: SelveCoordinator | None = getattr(entry, "runtime_data", None)
     if coordinator is not None:
-        # The unloading has failed, so its storage may still have a timer
+        # The unloading has failed, so it still fetches the state, and its storage may
+        # have a timer
+        await coordinator.async_shutdown()
         await coordinator.async_remove_storage()
         return
     await travel_store(hass, entry.entry_id).async_remove()

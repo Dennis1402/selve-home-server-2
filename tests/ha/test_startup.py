@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -205,6 +206,79 @@ async def test_unloading_ends_the_questions(
     names.is_open.set()
     await asyncio.sleep(0.1)
     assert len(names.asked) == 1
+
+
+async def test_unloading_waits_for_the_end_of_the_questions(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer that is on its way changes nothing anymore."""
+    for sid in ("02", "08"):
+        del gateway.devices[sid]
+    entry = await setup()
+    monkeypatch.setitem(NAMES, "0000006D", ("Gästezimmer", "5", "11"))
+    names = Names(gateway, monkeypatch)
+    await reload(hass, entry)
+    coordinator = entry.runtime_data
+    await until(lambda: len(names.asked) == 1)
+    tasks = [t for t in asyncio.all_tasks() if t.get_name() == f"{DOMAIN} details"]
+    assert len(tasks) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert tasks[0].cancelled()
+    names.is_open.set()
+    await hass.async_block_till_done()
+    assert coordinator._details[LEFT].name == "Schlafzimmer links"
+    assert device_of(hass, LEFT).name == "Schlafzimmer links"
+    # Even if somebody starts them again
+    await coordinator.async_check_remembered()
+    assert len(names.asked) == 1
+
+
+async def test_update_that_ends_after_the_unloading(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The devices belong to the next coordinator, which may know something newer.
+
+    An update after a notice of the server does not belong to the entry, so it is not
+    cancelled.
+    """
+    entry = await setup()
+    coordinator = entry.runtime_data
+    gateway.devices["0B"] = {**gateway.devices["01"], "sid": "0B", "adr": "000000AB"}
+    monkeypatch.setitem(NAMES, "000000AB", ("Neu", "5", "11"))
+    group = gateway.devices["10"]
+    gateway.devices["10"] = {**group, "name": base64.b64encode(b"Alt").decode()}
+    gateway.info["name"] = "Old server"
+    coordinator._info_expires = 0.0
+
+    held, release = asyncio.Event(), asyncio.Event()
+    get_info = coordinator.client.async_get_info
+
+    async def slow() -> Any:
+        info = await get_info()
+        held.set()
+        await release.wait()
+        return info
+
+    monkeypatch.setattr(coordinator.client, "async_get_info", slow)
+    update = hass.async_create_task(coordinator.async_refresh())
+    await held.wait()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    before = gateway.count("GetConfig")
+    release.set()
+    await update
+    assert device_of(hass, "group_cm_00000002").name == "Alle Rollläden"
+    hub = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, MAC), entry.entry_id
+    )
+    assert hub is not None
+    assert hub.name == "SELVE-Home"
+    assert gateway.count("GetConfig") == before
 
 
 async def test_entities_stay_the_same(hass: HomeAssistant, setup: Setup) -> None:
