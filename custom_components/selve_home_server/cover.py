@@ -17,13 +17,14 @@ from homeassistant.components.cover import (
     CoverEntity,
     CoverEntityFeature,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
-from .api import SelveSupersededError
+from .api import SelveError, SelveSupersededError
 from .const import (
     CMD_DOWN,
     CMD_MOVE_TO,
@@ -201,6 +202,9 @@ class SelveCover(SelveBaseCover):
         self._is_stop_open = False
         # The number of the planned stop while it is on its way
         self._stop_command: int | None = None
+        # How many movements to a position still wait or are on their way. Their stop is
+        # only planned after the answer.
+        self._open_timed_moves = 0
         self._reported_direction = self._direction_of(device)
         # None is a movement in an unknown direction
         self._sent_direction: int | None = 0
@@ -474,7 +478,21 @@ class SelveCover(SelveBaseCover):
     async def _async_run(self, direction: int, target: int | None = None) -> None:
         """Move to the end, or stop at the target after the calculated time."""
         command, run_state = self._movement(direction)
-        answer_time = await self._async_send_instead(command, run_state=run_state)
+        if target is None:
+            answer_time = await self._async_send_instead(command, run_state=run_state)
+        else:
+            if self._is_removed:
+                # Nobody would stop the motor
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="cover_removed"
+                )
+            self._open_timed_moves += 1
+            try:
+                answer_time = await self._async_send_instead(
+                    command, is_timed=True, run_state=run_state
+                )
+            finally:
+                self._open_timed_moves -= 1
         if self._is_removed:
             return
         self._sent_direction = direction
@@ -520,7 +538,9 @@ class SelveCover(SelveBaseCover):
         self.coordinator.async_forget_stop(self.device_key, self._plan_id)
         return True
 
-    async def _async_send_instead(self, command: str, **expected: Any) -> float:
+    async def _async_send_instead(
+        self, command: str, *, is_timed: bool = False, **expected: Any
+    ) -> float:
         """Send a command that replaces a planned stop, and return the answer time.
 
         If it fails or is cancelled, the motor is still on its old way, and has to be
@@ -532,7 +552,9 @@ class SelveCover(SelveBaseCover):
             self._is_stop_open = True
         this_command = self._count_command()
         try:
-            answer_time = await self._async_deliver(command, **expected)
+            answer_time = await self._async_deliver(
+                command, is_timed=is_timed, **expected
+            )
         except (HomeAssistantError, asyncio.CancelledError):
             if self._is_stop_open and self._latest_command == this_command:
                 self._restore_planned_stop()
@@ -562,6 +584,7 @@ class SelveCover(SelveBaseCover):
         value: int | None = None,
         *,
         plan_id: int | None = None,
+        is_timed: bool = False,
         **expected: Any,
     ) -> float:
         device = self.device
@@ -569,7 +592,7 @@ class SelveCover(SelveBaseCover):
             # The movement comes from the estimate, not from the server
             expected = {}
         answer_time = await self.coordinator.async_send_command(
-            device, command, value, plan_id=plan_id, **expected
+            device, command, value, plan_id=plan_id, is_timed=is_timed, **expected
         )
         # If a failed command moves the motor anyway, the report of the server is
         # treated like a movement that was started elsewhere
@@ -828,15 +851,37 @@ class SelveCover(SelveBaseCover):
         self._estimator.set_position(0 if reported != self._is_awning else 100)
         self._finish_estimate()
 
+    @property
+    def _is_renamed(self) -> bool:
+        """Return True if the entity is only removed to get a new ID.
+
+        Up to Home Assistant 2026.10, the same object is added again right afterwards.
+        The registry already has the new ID then, and the entity still has the old one.
+        """
+        entry = self.registry_entry
+        return (
+            entry is not None
+            and entry.entity_id != self.entity_id
+            and not entry.disabled
+            and self.coordinator.config_entry.state is ConfigEntryState.LOADED
+        )
+
     async def async_will_remove_from_hass(self) -> None:
         """Stop a movement that only this cover would have ended, and cancel timers."""
+        if self._is_renamed:
+            # The movement goes on, and so do the timers that follow and stop it
+            await super().async_will_remove_from_hass()
+            return
         self._is_removed = True
-        plan_id = self._plan_id
         # Not if the planned stop is already on its way. A motor that stands still could
         # take a second one for a different command.
-        has_to_stop = self._cancel_timed_stop is not None or (
-            self._is_stop_open and self._stop_command is None
+        plan_id = (
+            self._plan_id
+            if self._cancel_timed_stop is not None
+            or (self._is_stop_open and self._stop_command is None)
+            else None
         )
+        has_to_stop = plan_id is not None or self._open_timed_moves > 0
         is_command_open = (
             self.device.position is None
             and self.coordinator.travel_times(self.device_key).configured
@@ -861,24 +906,18 @@ class SelveCover(SelveBaseCover):
             await self._async_stop_before_removal(plan_id)
         await super().async_will_remove_from_hass()
 
-    async def _async_stop_before_removal(self, plan_id: int) -> None:
-        """Try to stop an iveo motor that would go on to its end otherwise.
-
-        With the ID of the planned stop, it is dropped if a newer movement was sent.
-        """
+    async def _async_stop_before_removal(self, plan_id: int | None) -> None:
+        """Try to stop an iveo motor that would go on to its end otherwise."""
         try:
             async with asyncio.timeout(UNLOAD_STOP_TIMEOUT):
-                await self.coordinator.async_send_command(
-                    self.device, CMD_STOP, plan_id=plan_id
-                )
-        except (HomeAssistantError, TimeoutError) as err:
-            if not isinstance(err.__cause__, SelveSupersededError):
-                _LOGGER.warning(
-                    "%s was not stopped before it was removed, and may go on to its "
-                    "end: %s",
-                    self.entity_id,
-                    str(err) or type(err).__name__,
-                )
+                await self.coordinator.async_stop_for_removal(self.device, plan_id)
+        except (SelveError, TimeoutError) as err:
+            _LOGGER.warning(
+                "%s was not stopped before it was removed, and may go on to its end: "
+                "%s",
+                self.entity_id,
+                str(err) or type(err).__name__,
+            )
 
     async def _async_stop_before_shutdown(self, _event: Event) -> None:
         """Stop a timed movement, because nobody ends it while Home Assistant is off.

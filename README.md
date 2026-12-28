@@ -51,7 +51,7 @@ Every commeo motor has messages for radio connection, obstacle and overload, but
 
 ## iveo: motor or plug
 
-The Home Server does not tell what an iveo device is, so each one starts as a motor. For a plug, open the device page and set **Device type** under **Configuration** to "Plug or switch". The integration then reloads.
+The Home Server does not tell what an iveo device is, so each one appears as a motor at first. For a plug, open the device page and set **Device type** under **Configuration** to "Plug or switch". The integration then reloads.
 
 The server does not provide names of iveo devices either. Rename them with the pencil on the device page.
 
@@ -63,12 +63,12 @@ An iveo group gets a position slider as well, as soon as the travel times of all
 
 ### Learning run
 
-You have to be able to see the cover.
+With it, you measure the travel times yourself. You have to be able to see the cover.
 
-1. Close the cover completely in Home Assistant.
-2. Press **Start learning run** on the device page under **Configuration**. The cover opens.
-3. Press **End reached** as soon as it is at the top. **Opening time** is saved.
-4. Repeat steps 2 and 3. Now the cover closes, and **Closing time** is saved.
+1. Open or close the cover completely in Home Assistant. You can start at either end.
+2. Press **Start learning run** on the device page under **Configuration**. The cover moves to the other end.
+3. Press **End reached** as soon as it is at the other end. **Opening time** or **Closing time** is saved, depending on the direction.
+4. Repeat steps 2 and 3. Now the cover moves back, and the other time is saved.
 
 Stop, or any other command, ends the learning run without saving. A fully automatic measurement is not possible with iveo, because the motors do not report when they arrive.
 
@@ -102,7 +102,7 @@ If the position is reported or calculated, saving only works while the cover sta
 | Import groups | Shows SELVE groups as devices of their own. |
 | Estimate positions | Only for commeo: uses the travel time instead of the reported position. |
 | Invert position | If 0% and 100% are the wrong way round. |
-| Invert switch state | If plugs show "on" instead of "off". |
+| Invert switch state | If commeo plugs show "on" instead of "off". |
 
 ## Known limitations
 

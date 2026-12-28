@@ -17,6 +17,7 @@ from typing import Any
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.debounce import Debouncer
 
+from .const import DOMAIN
 from .coordinator import SelveCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ _LOGGER = logging.getLogger(__name__)
 MULTICAST_GROUP = "239.255.255.250"
 MULTICAST_PORT = 1901
 BROADCAST_PORT = 1902
+# Each port with the group that it joins
+PORTS = {MULTICAST_PORT: MULTICAST_GROUP, BROADCAST_PORT: None}
 EVENT_MARKER = b"XC_EVT"
 MAX_NOTICE_SIZE = 8192
 
@@ -31,6 +34,12 @@ MAX_NOTICE_SIZE = 8192
 # and then one more every few seconds. Regular polling goes on in any case.
 MAX_UPDATES = 10
 SECONDS_PER_UPDATE = 6.0
+
+# Seconds before a lost port is opened again. The pause doubles up to the maximum. After
+# this many attempts in a row, about 25 minutes, only the polling is left.
+RECONNECT_DELAY = 5.0
+MAX_RECONNECT_DELAY = 300.0
+MAX_RECONNECTS = 10
 
 
 class UpdateBudget:
@@ -52,25 +61,18 @@ class UpdateBudget:
 
 
 class _ChangeProtocol(asyncio.DatagramProtocol):
-    """Ask for a refresh when the gateway reports an event."""
+    """Tell the listener what happens on one port."""
 
-    def __init__(
-        self,
-        address: str,
-        refresh: Debouncer[Any],
-        transports: set[asyncio.BaseTransport],
-    ) -> None:
-        self._address = address
-        self._refresh = refresh
-        # The open ones of all ports, which this one belongs to until it is closed
-        self._transports = transports
+    def __init__(self, listener: ChangeListener, port: int) -> None:
+        self._listener = listener
+        self._port = port
         self._transport: asyncio.BaseTransport | None = None
         self._has_failed = False
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Note the transport, so that it can be closed."""
         self._transport = transport
-        self._transports.add(transport)
+        self._listener.async_opened(self._port, transport)
 
     def error_received(self, exc: Exception) -> None:
         """Note an error of the network. The port stays open."""
@@ -81,20 +83,15 @@ class _ChangeProtocol(asyncio.DatagramProtocol):
 
     def connection_lost(self, exc: Exception | None) -> None:
         """Forget the transport. Regular polling goes on without the notices."""
-        if self._transport is not None:
-            self._transports.discard(self._transport)
-            self._transport = None
         if exc is not None:
-            _LOGGER.debug("Change notices on one UDP port ended: %s", exc)
+            _LOGGER.debug("Change notices on UDP port %s ended: %s", self._port, exc)
+        if self._transport is not None:
+            transport, self._transport = self._transport, None
+            self._listener.async_closed(self._port, transport)
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         """Handle a datagram from the network."""
-        if (
-            addr[0] == self._address
-            and len(data) <= MAX_NOTICE_SIZE
-            and EVENT_MARKER in data
-        ):
-            self._refresh.async_schedule_call()
+        self._listener.async_received(data, addr[0])
 
 
 def _create_socket(port: int, group: str | None) -> socket.socket:
@@ -114,57 +111,156 @@ def _create_socket(port: int, group: str | None) -> socket.socket:
     return sock
 
 
-async def async_listen_for_changes(
-    hass: HomeAssistant, coordinator: SelveCoordinator
-) -> CALLBACK_TYPE:
-    """Start listening and return a function that stops it."""
-    transports: set[asyncio.BaseTransport] = set()
-    budget = UpdateBudget(monotonic())
+def reconnect_delay(attempt: int) -> float:
+    """Return the seconds before an attempt, which is counted from 0."""
+    return min(RECONNECT_DELAY * 2**attempt, MAX_RECONNECT_DELAY)
 
-    async def update() -> None:
-        if coordinator.is_busy:
+
+class ChangeListener:
+    """Listen on all ports, and open those again that are lost."""
+
+    def __init__(self, hass: HomeAssistant, coordinator: SelveCoordinator) -> None:
+        """Set up the listener, which does nothing before it is started."""
+        self._hass = hass
+        self._coordinator = coordinator
+        self._budget = UpdateBudget(monotonic())
+        self._refresh: Debouncer[Any] = Debouncer(
+            hass,
+            _LOGGER,
+            cooldown=2.0,
+            immediate=True,
+            function=self._async_update,
+        )
+        self._address: str | None = None
+        # The open ones, by their port
+        self._transports: dict[int, asyncio.BaseTransport] = {}
+        # Ports that were open, and have to be opened again
+        self._lost: set[int] = set()
+        self._task: asyncio.Task[None] | None = None
+        self._attempts = 0
+        # When a port was opened last
+        self._opened = 0.0
+        self._is_stopped = False
+
+    async def _async_update(self) -> None:
+        if self._coordinator.is_busy:
             # Try again after the cooldown
-            refresh.async_schedule_call()
-        elif budget.use(monotonic()):
-            await coordinator.async_refresh()
+            self._refresh.async_schedule_call()
+        elif self._budget.use(monotonic()):
+            await self._coordinator.async_refresh()
 
-    refresh: Debouncer[Any] = Debouncer(
-        hass,
-        _LOGGER,
-        cooldown=2.0,
-        immediate=True,
-        function=update,
-    )
+    async def async_start(self) -> None:
+        """Open the ports. Those that are not available stay closed."""
+        try:
+            if not await self._async_resolve():
+                return
+            for port in PORTS:
+                await self._async_open(port)
+        except asyncio.CancelledError:
+            # The caller never gets the chance to stop it
+            self.async_stop()
+            raise
 
     @callback
-    def stop() -> None:
-        refresh.async_shutdown()
-        for transport in tuple(transports):
+    def async_stop(self) -> None:
+        """Close all ports for good."""
+        self._is_stopped = True
+        self._refresh.async_shutdown()
+        if self._task is not None:
+            self._task.cancel()
+        for transport in tuple(self._transports.values()):
             transport.close()
 
-    host = re.sub(r":[0-9]+$", "", coordinator.client.host)
-    try:
-        found = await hass.loop.getaddrinfo(host, None, family=socket.AF_INET)
-        address = str(found[0][4][0])
-    except OSError as err:
-        _LOGGER.debug("Change notices are off, %s has no IPv4 address: %s", host, err)
-        return stop
+    @callback
+    def async_opened(self, port: int, transport: asyncio.BaseTransport) -> None:
+        """Note an open port, so that it can be closed."""
+        if self._is_stopped:
+            transport.close()
+            return
+        self._transports[port] = transport
+        self._opened = monotonic()
 
-    for port, group in ((MULTICAST_PORT, MULTICAST_GROUP), (BROADCAST_PORT, None)):
+    @callback
+    def async_closed(self, port: int, transport: asyncio.BaseTransport) -> None:
+        """Forget a port, and open it again if nobody wanted to close it."""
+        if self._transports.get(port) is transport:
+            del self._transports[port]
+        if self._is_stopped:
+            return
+        if monotonic() - self._opened > MAX_RECONNECT_DELAY:
+            # The last problem is long over
+            self._attempts = 0
+        self._lost.add(port)
+        # One task takes care of all ports
+        if self._task is None or self._task.done():
+            self._task = self._hass.async_create_background_task(
+                self._async_reconnect(), f"{DOMAIN} change notices"
+            )
+
+    @callback
+    def async_received(self, data: bytes, sender: str) -> None:
+        """Handle a datagram from the network."""
+        if (
+            sender == self._address
+            and len(data) <= MAX_NOTICE_SIZE
+            and EVENT_MARKER in data
+        ):
+            self._refresh.async_schedule_call()
+
+    async def _async_reconnect(self) -> None:
+        """Open the lost ports again, with growing pauses and not forever."""
+        while self._lost and self._attempts < MAX_RECONNECTS:
+            delay = reconnect_delay(self._attempts)
+            self._attempts += 1
+            await asyncio.sleep(delay)
+            # The network may have changed, and with it the address of the server
+            if not await self._async_resolve():
+                continue
+            for port in tuple(self._lost):
+                # Before the attempt, because the port can be lost again right after it
+                self._lost.discard(port)
+                if not await self._async_open(port):
+                    self._lost.add(port)
+        if self._lost:
+            _LOGGER.debug("Lost UDP ports for change notices are given up")
+
+    async def _async_resolve(self) -> bool:
+        """Find the address that notices come from. Return False if there is none."""
+        host = re.sub(r":[0-9]+$", "", self._coordinator.client.host)
+        try:
+            found = await self._hass.loop.getaddrinfo(host, None, family=socket.AF_INET)
+        except OSError as err:
+            _LOGGER.debug(
+                "Change notices are off, %s has no IPv4 address: %s", host, err
+            )
+            return False
+        self._address = str(found[0][4][0])
+        return True
+
+    async def _async_open(self, port: int) -> bool:
+        """Open a port. Return False if this is not possible."""
         sock: socket.socket | None = None
         try:
-            sock = _create_socket(port, group)
-            await hass.loop.create_datagram_endpoint(
-                lambda: _ChangeProtocol(address, refresh, transports), sock=sock
+            sock = _create_socket(port, PORTS[port])
+            await self._hass.loop.create_datagram_endpoint(
+                lambda: _ChangeProtocol(self, port), sock=sock
             )
         except OSError as err:
             if sock is not None:
                 sock.close()
             _LOGGER.debug("Change notices on UDP port %s are off: %s", port, err)
+            return False
         except asyncio.CancelledError:
-            # The caller never gets the function that closes them
             if sock is not None:
                 sock.close()
-            stop()
             raise
-    return stop
+        return True
+
+
+async def async_listen_for_changes(
+    hass: HomeAssistant, coordinator: SelveCoordinator
+) -> CALLBACK_TYPE:
+    """Start listening and return a function that stops it."""
+    listener = ChangeListener(hass, coordinator)
+    await listener.async_start()
+    return listener.async_stop

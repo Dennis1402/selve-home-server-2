@@ -14,6 +14,7 @@ from custom_components.selve_home_server.push import (
     MAX_UPDATES,
     SECONDS_PER_UPDATE,
     UpdateBudget,
+    reconnect_delay,
 )
 
 REPLY = b"IP:192.168.1.5\r\nMAC:40-66-7a-00-89-2c\r\nNAME:SELVE-Home\r\n"
@@ -67,6 +68,12 @@ def test_forged_replies_do_not_replace_the_real_one() -> None:
         )
     assert protocol.found["192.168.1.5"].name == "SELVE-Home"
     assert len(protocol.found) == MAX_GATEWAYS
+
+
+def test_pauses_before_a_lost_port_is_opened_again() -> None:
+    """They double up to a limit."""
+    pauses = [reconnect_delay(attempt) for attempt in range(10)]
+    assert pauses == [5, 10, 20, 40, 80, 160, 300, 300, 300, 300]
 
 
 def test_update_budget() -> None:

@@ -81,6 +81,42 @@ async def test_recognized(  # noqa: PLR0917
     assert attributes.items() <= current.attributes.items()
 
 
+@pytest.mark.parametrize(
+    ("profile", "hardware", "device_class"),
+    [
+        ("20", "21", "switch"),
+        ("21", "21", "switch"),
+        ("20", "20", "outlet"),
+        ("21", "20", "outlet"),
+    ],
+)
+async def test_only_plugs_are_outlets(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    hardware: str,
+    device_class: str,
+) -> None:
+    """The hardware tells a plug from an actuator, because both have these profiles."""
+    gateway.devices["08"]["eType"] = profile
+    monkeypatch.setitem(NAMES, "00000071", ("Pumpe", profile, hardware))
+    await setup()
+    state = state_of(hass, entity_id("switch", "cm_00000071"))
+    assert state.attributes["device_class"] == device_class
+
+
+async def test_iveo_switch_is_an_outlet(
+    hass: HomeAssistant, setup: Setup, entity_id: Find
+) -> None:
+    """The user has said that it is a plug or a switch, and most are plugs."""
+    await setup(options={"iveo_switches": ["iv_01"]})
+    state = state_of(hass, entity_id("switch", "iv_01"))
+    assert state.attributes["device_class"] == "outlet"
+
+
 async def test_registry(
     hass: HomeAssistant,
     gateway: Gateway,
@@ -104,7 +140,7 @@ async def test_registry(
 @pytest.mark.parametrize(
     ("language", "shutter", "drive"),
     [
-        ("en", "commeo Roller shutter 09", "iveo Drive 04"),
+        ("en", "commeo Roller shutter 09", "iveo Motor 04"),
         ("de", "commeo Rollladen 09", "iveo Antrieb 04"),
     ],
 )
@@ -124,7 +160,7 @@ async def test_devices_without_a_name(  # noqa: PLR0917
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     models = {device.name: device.model for device in devices}
     assert models[shutter] == models["Schlafzimmer links"] == "commeo Roller shutter"
-    assert models[drive] == "iveo Drive"
+    assert models[drive] == "iveo Motor"
     assert models["Alle Rollläden"] == "commeo Group"
     assert models["Adapter Plug"] == "commeo Plug"
     assert models["Wetter"] == "commeo Sensor"
@@ -148,12 +184,12 @@ async def test_devices_without_a_name(  # noqa: PLR0917
         ({"profile": 20}, "commeo Switch"),
         ({"profile": 21}, "commeo Switch (sun)"),
         # A profile that nobody knows yet
-        ({"profile": 99}, "commeo Drive"),
+        ({"profile": 99}, "commeo Motor"),
         ({"kind": DeviceKind.SWITCH}, "commeo Switch"),
         ({"kind": DeviceKind.SENSOR}, "commeo Sensor"),
         ({"kind": DeviceKind.SWITCH, "hardware": "20", "profile": 16}, "commeo Plug"),
         ({"is_group": True}, "commeo Group"),
-        ({"system": SelveSystem.IVEO}, "iveo Drive"),
+        ({"system": SelveSystem.IVEO}, "iveo Motor"),
         ({"system": SelveSystem.IVEO, "kind": DeviceKind.SWITCH}, "iveo Plug"),
         ({"system": SelveSystem.IVEO, "is_group": True}, "iveo Group"),
     ],

@@ -104,6 +104,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> boo
     )
     coordinator.hub_id = hub.id
     entry.runtime_data = coordinator
+    # If the setup fails after this, nobody calls async_unload_entry
+    entry.async_on_unload(coordinator.async_close_storage)
     _async_remove_wrong_type(hass, entry)
     _async_remove_unused(hass, entry)
 
@@ -232,6 +234,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> bo
 async def async_remove_entry(hass: HomeAssistant, entry: SelveConfigEntry) -> None:
     """Delete the stored travel times when the integration is removed."""
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
+    coordinator: SelveCoordinator | None = getattr(entry, "runtime_data", None)
+    if coordinator is not None:
+        # The unloading has failed, so its storage may still have a timer
+        await coordinator.async_remove_storage()
+        return
     await travel_store(hass, entry.entry_id).async_remove()
 
 

@@ -9,12 +9,13 @@ from typing import Any
 
 import pytest
 
-from custom_components.selve_home_server import binary_sensor, button, sensor
+from custom_components.selve_home_server import binary_sensor, button, const, sensor
 from custom_components.selve_home_server.const import (
     DOMAIN,
     ISSUE_HIDDEN_TRAVEL_TIMES,
     SERVICE_CLEAR_SAVED_POSITION,
 )
+from custom_components.selve_home_server.coordinator import COMMAND_LABELS
 from custom_components.selve_home_server.models import SUBSTITUTE_NAME
 
 FOLDER = Path(sensor.__file__).parent
@@ -77,6 +78,28 @@ def test_descriptions_are_translated() -> None:
         for description in descriptions:
             key = description.translation_key
             assert key is None or key in names[platform], key
+
+
+COMMANDS = {value for name, value in vars(const).items() if name.startswith("CMD_")}
+
+
+def test_every_command_has_messages() -> None:
+    """The errors name a command in plain words, and not as the API spells it."""
+    assert COMMAND_LABELS.keys() == COMMANDS
+    keys = {
+        f"{kind}_{label}"
+        for kind in ("command_failed", "command_superseded")
+        for label in COMMAND_LABELS.values()
+    }
+    for language in ("de", "en"):
+        messages = load(f"translations/{language}.json")["exceptions"]
+        assert {key for key in messages if key.startswith("command_")} == keys
+        for key in keys:
+            text = messages[key]["message"]
+            assert ("{number}" in text) == key.endswith("_position"), key
+            assert ("{error}" in text) == key.startswith("command_failed"), key
+            for raw in COMMANDS - {"stop", "on", "off", "auto"}:
+                assert raw not in text, key
 
 
 def test_numeric_sensors_have_a_precision() -> None:

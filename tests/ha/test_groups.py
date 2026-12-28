@@ -123,7 +123,7 @@ async def test_group_reports_a_member_that_fails(
     with pytest.raises(HomeAssistantError) as error:
         group = entity_id("cover", GROUP)
         await call(hass, "cover.set_cover_position", group, position=40)
-    assert error.value.translation_key == "command_failed"
+    assert error.value.translation_key == "command_failed_down"
     await asyncio.sleep(0.8)
     commands = [command for _, command, _ in gateway.commands]
     assert commands == ["moveDown", "stop"]
@@ -299,6 +299,48 @@ async def test_group_and_members_in_one_action(
         sent = [command for number, command, _ in gateway.commands if number == sid]
         assert set(sent) == {movement, "stop"}
         assert sent.index("stop") == len(sent) - 1
+
+
+async def test_unloading_during_the_start_of_a_group(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Every member that the server has started is stopped again."""
+    entry = await setup({FIRST: times(100, 20.0), SECOND: times(100, 20.0)})
+    gateway.answer_delay = 0.2
+    group = entity_id("cover", GROUP)
+    move = hass.async_create_task(
+        call(hass, "cover.set_cover_position", group, position=40)
+    )
+    await asyncio.sleep(0.05)
+    assert [command for _, command, _ in gateway.commands] == ["moveDown"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await asyncio.gather(move, return_exceptions=True)
+    await asyncio.sleep(0.5)
+    sent = {
+        sid: [command for number, command, _ in gateway.commands if number == sid]
+        for sid in ("04", "09")
+    }
+    assert ["moveDown", "stop"] in sent.values()
+    assert all(commands in ([], ["moveDown", "stop"]) for commands in sent.values())
+
+
+async def test_unloading_drops_a_waiting_command_of_the_group(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """It would start the motor again after its stop."""
+    entry = await setup({FIRST: times(100, 20.0), SECOND: times(100, 20.0)})
+    first, group = entity_id("cover", FIRST), entity_id("cover", GROUP)
+    await call(hass, "cover.set_cover_position", first, position=40)
+    gateway.delay = 0.2
+    busy = hass.async_create_task(entry.runtime_data.client.async_get_states())
+    await asyncio.sleep(0.02)
+    move = hass.async_create_task(call(hass, "cover.close_cover", group))
+    await asyncio.sleep(0.02)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(HomeAssistantError, match="replaced"):
+        await move
+    await busy
+    assert gateway.commands == [("04", "moveDown", None), ("04", "stop", None)]
 
 
 async def test_member_that_is_disabled_on_its_way(

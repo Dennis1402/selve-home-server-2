@@ -194,7 +194,7 @@ async def test_commeo_rejects_the_saving(
         await call(
             hass, "button.press", entity_id("button", f"{BLIND}_save_position_1")
         )
-    assert error.value.translation_key == "command_failed"
+    assert error.value.translation_key == "command_failed_save_position"
     assert state_of(hass, entity_id("sensor", f"{BLIND}_position_1")).state == "unknown"
 
 

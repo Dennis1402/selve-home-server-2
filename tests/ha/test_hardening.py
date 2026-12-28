@@ -325,45 +325,37 @@ async def test_errors_of_the_change_notices(
     hass: HomeAssistant, setup: Setup, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A port that fails is forgotten, and the other one goes on."""
-    coordinator = (await setup()).runtime_data
+    listener = push.ChangeListener(hass, (await setup()).runtime_data)
     caplog.set_level(logging.DEBUG, push.__name__)
-    protocols: list[Any] = []
-    create = push._ChangeProtocol
-
-    def remember(*args: Any) -> Any:
-        protocols.append(create(*args))
-        return protocols[-1]
-
-    with patch.object(push, "_ChangeProtocol", remember):
-        stop = await push.async_listen_for_changes(hass, coordinator)
-    first, second = protocols
-    transports = first._transports
-    lost, kept = first._transport, second._transport
-    assert transports == {lost, kept}
+    await listener.async_start()
+    transports = listener._transports
+    lost, kept = transports[push.MULTICAST_PORT], transports[push.BROADCAST_PORT]
+    protocol: Any = lost.get_protocol()
 
     for _ in range(3):
-        first.error_received(OSError("network is down"))
+        protocol.error_received(OSError("network is down"))
     assert caplog.text.count("network is down") == 1
     assert not lost.is_closing()
 
     lost.abort()
     await asyncio.sleep(0)
-    assert transports == {kept}
+    assert list(transports.values()) == [kept]
     assert not kept.is_closing()
-    # Nobody binds the port again
-    assert len(protocols) == 2
 
-    stop()
+    listener.async_stop()
     await asyncio.sleep(0)
     assert kept.is_closing()
-    assert transports == set()
+    assert transports == {}
 
 
-async def test_lost_connection_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+async def test_lost_connection_is_logged(
+    hass: HomeAssistant, setup: Setup, caplog: pytest.LogCaptureFixture
+) -> None:
     """A normal end is not worth a line, but an error is."""
+    listener = push.ChangeListener(hass, (await setup()).runtime_data)
+    listener.async_stop()
     caplog.set_level(logging.DEBUG, push.__name__)
-    refresh_later: Any = None
-    protocol = push._ChangeProtocol("192.0.2.1", refresh_later, set())
+    protocol = push._ChangeProtocol(listener, push.MULTICAST_PORT)
     protocol.connection_lost(None)
     assert "ended" not in caplog.text
     protocol.connection_lost(OSError("gone"))

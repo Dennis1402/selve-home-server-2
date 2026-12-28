@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Home Server verbinden",
-        "description": "Home Assistant hat im Netzwerk nach einem SELVE Home Server 2 gesucht. Steht deiner nicht in der Liste, trage seine IP-Adresse ein.",
+        "description": "Wähle einen gefundenen Server oder trage die IP-Adresse ein.",
         "data": {
           "host": "Adresse",
           "password": "Passwort"
@@ -45,7 +45,7 @@
         "data_description": {
           "host": "IP-Adresse oder Hostname des Home Servers",
           "password": "Leer lassen, um das gespeicherte Passwort zu behalten.",
-          "remove_password": "Einschalten, wenn der Home Server kein Passwort mehr verlangt."
+          "remove_password": "Einschalten, wenn der Home Server kein Passwort mehr verlangt. Gibst du zusätzlich ein neues Passwort ein, gilt das neue."
         }
       }
     },
@@ -77,10 +77,10 @@
         },
         "data_description": {
           "scan_interval": "Solange sich etwas bewegt, wird alle 2 Sekunden abgefragt.",
-          "import_groups": "Zeigt die Gruppen aus der SELVE-App als eigene Rollläden und Schalter.",
+          "import_groups": "Zeigt die Gruppen aus der App „SELVE Home“ als eigene Antriebe und Schalter.",
           "invert_position": "Einschalten, falls 0 % und 100 % vertauscht sind.",
           "invert_switch": "Einschalten, falls commeo-Zwischenstecker „an“ zeigen, obwohl sie aus sind.",
-          "ignore_position": "Für commeo-Geräte: Einschalten, wenn der Home Server keine oder immer dieselbe Position meldet. Trage danach bei jedem Rollladen „Laufzeit auf“ und „Laufzeit zu“ ein. iveo-Geräte brauchen das nicht."
+          "ignore_position": "Für commeo-Geräte: Einschalten, wenn der Home Server keine oder immer dieselbe Position meldet. Trage danach bei jedem Antrieb „Laufzeit auf“ und „Laufzeit zu“ ein. iveo-Geräte brauchen das nicht."
         }
       }
     }
@@ -259,14 +259,83 @@
     "cannot_connect": {
       "message": "Der Home Server ist nicht erreichbar ({error})."
     },
-    "command_failed": {
-      "message": "Der Home Server hat den Befehl {command} nicht angenommen: {error}"
+    "command_failed_automatic": {
+      "message": "Der Home Server hat den Befehl „Automatikbetrieb ein“ nicht angenommen: {error}"
     },
-    "command_superseded": {
-      "message": "Der Befehl {command} wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    "command_failed_down": {
+      "message": "Der Home Server hat den Befehl „Ab“ nicht angenommen: {error}"
+    },
+    "command_failed_go_position": {
+      "message": "Der Home Server hat den Befehl „Position {number} anfahren“ nicht angenommen: {error}"
+    },
+    "command_failed_manual": {
+      "message": "Der Home Server hat den Befehl „Automatikbetrieb aus“ nicht angenommen: {error}"
+    },
+    "command_failed_move_to": {
+      "message": "Der Home Server hat den Befehl „Position einstellen“ nicht angenommen: {error}"
+    },
+    "command_failed_off": {
+      "message": "Der Home Server hat den Befehl „Ausschalten“ nicht angenommen: {error}"
+    },
+    "command_failed_on": {
+      "message": "Der Home Server hat den Befehl „Einschalten“ nicht angenommen: {error}"
+    },
+    "command_failed_save_position": {
+      "message": "Der Home Server hat den Befehl „Als Position {number} speichern“ nicht angenommen: {error}"
+    },
+    "command_failed_step_down": {
+      "message": "Der Home Server hat den Befehl „Schritt ab“ nicht angenommen: {error}"
+    },
+    "command_failed_step_up": {
+      "message": "Der Home Server hat den Befehl „Schritt auf“ nicht angenommen: {error}"
+    },
+    "command_failed_stop": {
+      "message": "Der Home Server hat den Befehl „Stopp“ nicht angenommen: {error}"
+    },
+    "command_failed_up": {
+      "message": "Der Home Server hat den Befehl „Auf“ nicht angenommen: {error}"
+    },
+    "command_superseded_automatic": {
+      "message": "Der Befehl „Automatikbetrieb ein“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_down": {
+      "message": "Der Befehl „Ab“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_go_position": {
+      "message": "Der Befehl „Position {number} anfahren“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_manual": {
+      "message": "Der Befehl „Automatikbetrieb aus“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_move_to": {
+      "message": "Der Befehl „Position einstellen“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_off": {
+      "message": "Der Befehl „Ausschalten“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_on": {
+      "message": "Der Befehl „Einschalten“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_save_position": {
+      "message": "Der Befehl „Als Position {number} speichern“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_step_down": {
+      "message": "Der Befehl „Schritt ab“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_step_up": {
+      "message": "Der Befehl „Schritt auf“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_stop": {
+      "message": "Der Befehl „Stopp“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
+    },
+    "command_superseded_up": {
+      "message": "Der Befehl „Auf“ wurde nicht gesendet, weil ein neuerer ihn ersetzt hat."
     },
     "cover_moving": {
-      "message": "Der Rollladen fährt noch. Warte, bis er steht, bevor du Position {number} speicherst."
+      "message": "Der Antrieb fährt noch. Warte, bis er steht, bevor du Position {number} speicherst."
+    },
+    "cover_removed": {
+      "message": "Der Antrieb wurde gerade entfernt oder neu geladen und ist deshalb nicht gefahren. Versuche es noch einmal."
     },
     "invalid_auth": {
       "message": "Der Home Server lehnt das Passwort ab."
@@ -275,16 +344,19 @@
       "message": "Die gespeicherte Adresse ist ungültig. Ändere sie über „Neu konfigurieren“."
     },
     "learning_needs_end": {
-      "message": "Fahre den Rollladen vor der Lernfahrt in Home Assistant einmal ganz auf oder ganz zu."
+      "message": "Fahre den Antrieb vor der Lernfahrt in Home Assistant einmal ganz auf oder ganz zu."
     },
     "learning_too_short": {
       "message": "Die Lernfahrt war zu kurz oder nicht aktiv. Es wurde nichts gespeichert."
     },
     "position_not_saved": {
-      "message": "Position {number} ist noch nicht gespeichert. Fahre den Rollladen an die gewünschte Stelle und drücke „Als Position {number} speichern“, oder trage den Wert auf der Geräteseite ein."
+      "message": "Position {number} ist noch nicht gespeichert. Fahre den Antrieb an die gewünschte Stelle und drücke „Als Position {number} speichern“, oder trage den Wert auf der Geräteseite ein."
     },
     "position_unknown": {
-      "message": "Die Position ist noch nicht bekannt. Fahre den Rollladen einmal ganz auf oder ganz zu."
+      "message": "Die Position ist noch nicht bekannt. Fahre den Antrieb einmal ganz auf oder ganz zu."
+    },
+    "refresh_failed": {
+      "message": "Der aktuelle Zustand konnte nicht vom Home Server abgefragt werden. Versuche es noch einmal."
     },
     "storage_failed": {
       "message": "Der Wert konnte nicht gespeichert werden, deshalb bleibt der alte. Details stehen im Protokoll."
@@ -301,14 +373,14 @@
   },
   "issues": {
     "hidden_travel_times": {
-      "title": "Laufzeiten von commeo-Rollläden sind ausgeblendet",
-      "description": "Für diese commeo-Rollläden von {server} sind Laufzeiten gespeichert, aber **Position berechnen** ist ausgeschaltet:\n\n{covers}\n\nSeit Version 1.6.0 haben commeo-Rollläden ihre Laufzeiten, die Lernfahrt und die Positionen 1 und 2 von Home Assistant nur, wenn diese Option eingeschaltet ist. Vorher gab es sie auch ohne die Option, wenn der Home Server keine Position gemeldet hat.\n\nFehlt die Position dieser Rollläden, ist sie falsch oder möchtest du die Laufzeiten ändern, öffne unter **Einstellungen > Geräte & Dienste > SELVE Home Server 2** die Optionen und schalte **Position berechnen** ein. Die Option gilt für alle commeo-Rollläden. Die gespeicherten Werte sind noch da.\n\nMeldet der Home Server die richtigen Positionen, kannst du diese Meldung ignorieren."
+      "title": "Laufzeiten von commeo-Antrieben sind ausgeblendet",
+      "description": "Für diese commeo-Antriebe von {server} sind Laufzeiten gespeichert, aber **Position berechnen** ist ausgeschaltet:\n\n{covers}\n\nSeit Version 1.6.0 haben commeo-Antriebe ihre Laufzeiten, die Lernfahrt und die Positionen 1 und 2 von Home Assistant nur, wenn diese Option eingeschaltet ist. Vorher gab es sie auch ohne die Option, wenn der Home Server keine Position gemeldet hat.\n\nFehlt die Position dieser Antriebe, ist sie falsch oder möchtest du die Laufzeiten ändern, öffne unter **Einstellungen > Geräte & Dienste > SELVE Home Server 2** die Optionen und schalte **Position berechnen** ein. Die Option gilt für alle commeo-Antriebe. Die gespeicherten Werte sind noch da.\n\nMeldet der Home Server die richtigen Positionen, kannst du diese Meldung ignorieren."
     }
   },
   "services": {
     "clear_saved_position": {
       "name": "Gespeicherte Position löschen",
-      "description": "Vergisst Position 1 oder 2 eines Rollladens, die Home Assistant gespeichert hat. Wähle als Ziel die Entität Position 1 oder Position 2, nicht das ganze Gerät. Der Rollladen fährt dabei nicht. Positionen, die ein Motor selbst gespeichert hat, bleiben erhalten."
+      "description": "Vergisst Position 1 oder 2 eines Antriebs, die Home Assistant gespeichert hat. Wähle als Ziel die Entität Position 1 oder Position 2, nicht das ganze Gerät. Der Antrieb fährt dabei nicht. Positionen, die ein Antrieb selbst gespeichert hat, bleiben erhalten."
     }
   }
 }

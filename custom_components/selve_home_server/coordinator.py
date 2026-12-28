@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, update_coordinator
 from homeassistant.helpers.debounce import Debouncer
@@ -35,12 +35,18 @@ from .api import (
 )
 from .const import (
     BUSY_SCAN_INTERVAL,
+    CMD_AUTOMATIC,
     CMD_DOWN,
     CMD_GO_POSITION_1,
     CMD_GO_POSITION_2,
+    CMD_MANUAL,
     CMD_MOVE_TO,
     CMD_OFF,
     CMD_ON,
+    CMD_SAVE_POSITION_1,
+    CMD_SAVE_POSITION_2,
+    CMD_STEP_DOWN,
+    CMD_STEP_UP,
     CMD_STOP,
     CMD_UP,
     CONF_IGNORE_POSITION,
@@ -104,6 +110,31 @@ REPLACING = frozenset(
 # These are dropped if a replacing command follows while they wait. The others, such as
 # the automatic mode, have nothing to do with the movement.
 REPLACEABLE = REPLACING | NOT_REPEATABLE
+
+# Each of these has its own translated messages, because Home Assistant cannot translate
+# a word inside of a message
+COMMAND_LABELS = {
+    CMD_UP: "up",
+    CMD_DOWN: "down",
+    CMD_STOP: "stop",
+    CMD_MOVE_TO: "move_to",
+    CMD_STEP_UP: "step_up",
+    CMD_STEP_DOWN: "step_down",
+    CMD_GO_POSITION_1: "go_position",
+    CMD_GO_POSITION_2: "go_position",
+    CMD_SAVE_POSITION_1: "save_position",
+    CMD_SAVE_POSITION_2: "save_position",
+    CMD_AUTOMATIC: "automatic",
+    CMD_MANUAL: "manual",
+    CMD_ON: "on",
+    CMD_OFF: "off",
+}
+POSITION_NUMBERS = {
+    CMD_GO_POSITION_1: "1",
+    CMD_GO_POSITION_2: "2",
+    CMD_SAVE_POSITION_1: "1",
+    CMD_SAVE_POSITION_2: "2",
+}
 
 type SelveConfigEntry = ConfigEntry[SelveCoordinator]
 
@@ -181,10 +212,39 @@ class TravelStore(Store[dict[str, Any]]):
             self.failure = WriteError(str(err))
             raise self.failure from err
 
+    @callback
+    def async_cancel_save(self) -> None:
+        """Give up a delayed save, whose timer and listener would stay otherwise.
+
+        Home Assistant only does this when it writes or deletes the file.
+        """
+        self._async_cleanup_delay_listener()
+        self._async_cleanup_final_write_listener()
+        self._data = None
+
+    async def async_remove(self) -> None:
+        """Delete the file, and let nothing bring it back."""
+        self.async_cancel_save()
+        # A write that has already begun goes on, so it has to end first
+        async with self._write_lock:
+            pass
+        await super().async_remove()
+
 
 def travel_store(hass: HomeAssistant, entry_id: str) -> TravelStore:
     """Return the storage for travel times and estimated positions."""
     return TravelStore(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}")
+
+
+def _command_error(kind: str, command: str, **placeholders: str) -> HomeAssistantError:
+    """Return an error that names a command in the language of the user."""
+    if (number := POSITION_NUMBERS.get(command)) is not None:
+        placeholders["number"] = number
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=f"{kind}_{COMMAND_LABELS[command]}",
+        translation_placeholders=placeholders,
+    )
 
 
 def _with_expected(device: SelveDevice, expected: Mapping[str, Any]) -> SelveDevice:
@@ -252,6 +312,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # The same, but with those that were cancelled on their way. They replace no
         # planned stop, but may have moved the motor all the same.
         self._latest_attempts: dict[str, int] = {}
+        # The last movement of a motor that was sent and needs a stop, as long as no
+        # stop is planned for it
+        self._timed_moves: dict[str, int] = {}
         # How many movements of a motor still wait or are on their way
         self._open_movements: Counter[str] = Counter()
         # What commands have changed, as long as an update may not know it yet
@@ -369,6 +432,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         if plan_id is None:
             plan_id = next(self._numbers)
         self._planned_stops[key] = (plan_id, monotonic() + delay)
+        self._timed_moves.pop(key, None)
         return plan_id
 
     @callback
@@ -459,11 +523,14 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Forget what was only noted for devices that the server no longer has.
 
         Travel times and positions stay, because a device can come back. So do notes
-        that a command or a planned stop still needs.
+        that a command or a planned stop still needs. An empty list more likely means
+        that the server has just started.
         """
         current = {
             device_key(raw) for raw in self.raw_states if isinstance(raw, Mapping)
-        }
+        } - {None}
+        if not current:
+            return
         notes: list[dict[str, Any]] = [
             self._details,
             self._attempts,
@@ -475,12 +542,19 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             self._latest_replacing,
             self._latest_sent,
             self._latest_attempts,
+            self._timed_moves,
+            self.assumed_switches,
         ]
-        for key in {key for note in notes for key in note} - current:
+        known = {key for note in (*notes, self._estimators) for key in note}
+        for key in known - current:
             if self.has_open_movement(key) or key in self._planned_stops:
                 continue
             for note in notes:
                 note.pop(key, None)
+            # A cover keeps its estimator as long as it exists. Afterwards, the saved
+            # position is enough for a new one.
+            if key not in self.motors:
+                self._estimators.pop(key, None)
 
     def _keep_positions(
         self, devices: dict[str, SelveDevice]
@@ -761,6 +835,10 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_placeholders={"error": str(err)},
             ) from err
         if not self.last_update_success:
+            if self.last_exception is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="refresh_failed"
+                )
             # Such as a wrong password, which has its own message
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -779,11 +857,15 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         value: int | None = None,
         *,
         plan_id: int | None = None,
+        is_timed: bool = False,
         **expected: Any,
     ) -> float:
         """Send a command, and fetch the state soon and often afterwards.
 
         Return how many seconds the server took to answer.
+
+        ``is_timed`` marks a movement that has to be stopped on its way. If its cover is
+        removed before a stop is planned, ``async_stop_for_removal`` knows about it.
 
         ``expected`` is what the command changes. A value can be a function of the
         device, because an update may arrive before it is the turn of the command.
@@ -795,7 +877,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """
         try:
             answer_time = await self._async_send_and_expect(
-                device, command, value, expected, plan_id=plan_id
+                device, command, value, expected, plan_id=plan_id, is_timed=is_timed
             )
         except Exception as err:
             if isinstance(err.__cause__, SelveSupersededError):
@@ -823,6 +905,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         expected: Mapping[str, Any],
         *,
         plan_id: int | None,
+        is_timed: bool,
     ) -> float:
         """Send a command, and show the expected state until the next update."""
         answer_time = 0.0
@@ -837,7 +920,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             else:
                 with self._open_movement(device, command):
                     answer_time = await self._async_send_or_repeat(
-                        device, command, value
+                        device, command, value, is_timed=is_timed
                     )
         except SelveAuthError as err:
             self.config_entry.async_start_reauth(self.hass)
@@ -851,17 +934,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_placeholders={"error": str(err)},
             ) from err
         except SelveSupersededError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="command_superseded",
-                translation_placeholders={"command": command},
-            ) from err
+            raise _command_error("command_superseded", command) from err
         except SelveError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="command_failed",
-                translation_placeholders={"command": command, "error": str(err)},
-            ) from err
+            raise _command_error("command_failed", command, error=str(err)) from err
         else:
             # Before the refresh, so that it cannot overwrite newer data
             if expected:
@@ -901,8 +976,43 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Return True while a movement of a motor waits or is on its way."""
         return self._open_movements[key] > 0
 
+    async def async_stop_for_removal(
+        self, device: SelveDevice, plan_id: int | None
+    ) -> None:
+        """Stop a motor whose cover is removed, if it would go on to its end otherwise.
+
+        ``plan_id`` is that of a planned stop, if there is one. A movement can also be
+        on its way without one, because a stop is only planned after its answer. Then
+        this waits behind it.
+
+        All movements that still wait are dropped, also those of a group. The stop goes
+        first, and nobody would stop the motor again after them.
+        """
+        key = device.key
+        self._latest_replacing[key] = (next(self._numbers), CMD_STOP, None)
+
+        def is_needless() -> bool:
+            """Tell this only when it is the turn of the stop."""
+            sent = self._latest_sent.get(key, 0)
+            if sent and sent == self._timed_moves.get(key):
+                return False
+            # Otherwise, the motor stands still, or goes to its end as it should
+            return plan_id is None or sent > plan_id
+
+        try:
+            await self.client.async_send_command(
+                device.sid, CMD_STOP, is_superseded=is_needless
+            )
+        except SelveSupersededError:
+            return
+
     async def _async_send_or_repeat(
-        self, device: SelveDevice, command: str, value: int | None
+        self,
+        device: SelveDevice,
+        command: str,
+        value: int | None,
+        *,
+        is_timed: bool = False,
     ) -> float:
         """Send a command, and repeat it once if a busy server rejects it.
 
@@ -953,6 +1063,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 # A repetition is no new command
                 if command in REPLACING and not before:
                     before.extend(self._note_sent(keys))
+                    if is_timed:
+                        self._timed_moves[device.key] = self._latest_sent[device.key]
 
             try:
                 await self.client.async_send_command(
@@ -1178,16 +1290,19 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         if not self._is_storage_closed:
             await self._async_finish(self._async_save())
 
-    async def _async_save(self, *, is_last: bool = False) -> None:
+    async def _async_save(self) -> None:
         async with self._store_lock:
             # It may have been closed while this waited for the lock
-            if not self._travel_changed or (self._is_storage_closed and not is_last):
-                return
-            revision = self._travel_revision
-            # Home Assistant has logged the error, and the values are still waiting
-            with contextlib.suppress(HomeAssistantError):
-                await self._async_write(self._travel)
-                self._saved_revision = revision
+            if self._travel_changed and not self._is_storage_closed:
+                await self._async_save_all()
+
+    async def _async_save_all(self) -> None:
+        """Write the current values. The caller has to hold the lock."""
+        revision = self._travel_revision
+        # Home Assistant has logged the error, and the values are still waiting
+        with contextlib.suppress(HomeAssistantError):
+            await self._async_write(self._travel)
+            self._saved_revision = revision
 
     async def async_close_storage(self) -> None:
         """Write what is still waiting, and nothing after that.
@@ -1200,7 +1315,26 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # Before the write, so that nothing is scheduled in the meantime. The last write
         # waits for one that is already running, so nothing can replace it.
         self._is_storage_closed = True
-        await self._async_finish(self._async_save(is_last=True))
+        await self._async_finish(self._async_save_last())
+
+    async def _async_save_last(self) -> None:
+        """Write what is still waiting, and cancel the timer for it.
+
+        Without a change, nothing is written. But a timer that is left would still
+        write, maybe over newer values of the next coordinator.
+        """
+        async with self._store_lock:
+            self._store.async_cancel_save()
+            # While Home Assistant ends, a storage only writes at the very end. So what
+            # counts as saved may have been cancelled just now.
+            if self._travel_changed or self.hass.state is CoreState.stopping:
+                await self._async_save_all()
+
+    async def async_remove_storage(self) -> None:
+        """Delete the file, and write nothing after that."""
+        self._is_storage_closed = True
+        async with self._store_lock:
+            await self._store.async_remove()
 
     async def _async_write(self, data: dict[str, dict[str, float | None]]) -> None:
         """Write the storage, and raise an error if this fails."""

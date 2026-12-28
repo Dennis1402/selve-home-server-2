@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Connect the Home Server",
-        "description": "Home Assistant searched the network for a SELVE Home Server 2. If yours is not in the list, enter its IP address.",
+        "description": "Choose a server that was found, or enter the IP address.",
         "data": {
           "host": "Address",
           "password": "Password"
@@ -45,7 +45,7 @@
         "data_description": {
           "host": "IP address or host name of the Home Server",
           "password": "Leave it empty to keep the saved password.",
-          "remove_password": "Turn this on if the Home Server no longer asks for a password."
+          "remove_password": "Turn this on if the Home Server no longer asks for a password. If you also enter a new password, the new one is used."
         }
       }
     },
@@ -77,7 +77,7 @@
         },
         "data_description": {
           "scan_interval": "While something moves, the state is fetched every 2 seconds.",
-          "import_groups": "Show the groups from the SELVE app as covers and switches of their own.",
+          "import_groups": "Show the groups from the SELVE Home app as covers and switches of their own.",
           "invert_position": "Turn this on if 0% and 100% are the wrong way round.",
           "invert_switch": "Turn this on if commeo plugs show \"on\" while they are off.",
           "ignore_position": "For commeo devices: turn this on if the Home Server reports no position or always the same one. Afterwards, enter the opening and closing time of each cover. iveo devices do not need this."
@@ -105,7 +105,7 @@
       "name": "{system} Cooling switch {number}"
     },
     "cover": {
-      "name": "{system} Drive {number}"
+      "name": "{system} Motor {number}"
     },
     "folding_shutter": {
       "name": "{system} Folding shutter {number}"
@@ -259,14 +259,83 @@
     "cannot_connect": {
       "message": "The Home Server cannot be reached ({error})."
     },
-    "command_failed": {
-      "message": "The Home Server did not accept the command {command}: {error}"
+    "command_failed_automatic": {
+      "message": "The Home Server did not accept the command \"Automatic mode on\": {error}"
     },
-    "command_superseded": {
-      "message": "The command {command} was not sent, because a newer one has replaced it."
+    "command_failed_down": {
+      "message": "The Home Server did not accept the command \"Down\": {error}"
+    },
+    "command_failed_go_position": {
+      "message": "The Home Server did not accept the command \"Go to position {number}\": {error}"
+    },
+    "command_failed_manual": {
+      "message": "The Home Server did not accept the command \"Automatic mode off\": {error}"
+    },
+    "command_failed_move_to": {
+      "message": "The Home Server did not accept the command \"Set position\": {error}"
+    },
+    "command_failed_off": {
+      "message": "The Home Server did not accept the command \"Turn off\": {error}"
+    },
+    "command_failed_on": {
+      "message": "The Home Server did not accept the command \"Turn on\": {error}"
+    },
+    "command_failed_save_position": {
+      "message": "The Home Server did not accept the command \"Save as position {number}\": {error}"
+    },
+    "command_failed_step_down": {
+      "message": "The Home Server did not accept the command \"Step down\": {error}"
+    },
+    "command_failed_step_up": {
+      "message": "The Home Server did not accept the command \"Step up\": {error}"
+    },
+    "command_failed_stop": {
+      "message": "The Home Server did not accept the command \"Stop\": {error}"
+    },
+    "command_failed_up": {
+      "message": "The Home Server did not accept the command \"Up\": {error}"
+    },
+    "command_superseded_automatic": {
+      "message": "The command \"Automatic mode on\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_down": {
+      "message": "The command \"Down\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_go_position": {
+      "message": "The command \"Go to position {number}\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_manual": {
+      "message": "The command \"Automatic mode off\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_move_to": {
+      "message": "The command \"Set position\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_off": {
+      "message": "The command \"Turn off\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_on": {
+      "message": "The command \"Turn on\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_save_position": {
+      "message": "The command \"Save as position {number}\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_step_down": {
+      "message": "The command \"Step down\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_step_up": {
+      "message": "The command \"Step up\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_stop": {
+      "message": "The command \"Stop\" was not sent, because a newer one has replaced it."
+    },
+    "command_superseded_up": {
+      "message": "The command \"Up\" was not sent, because a newer one has replaced it."
     },
     "cover_moving": {
       "message": "The cover is still moving. Wait until it has stopped before you save position {number}."
+    },
+    "cover_removed": {
+      "message": "The cover was just removed or reloaded, so it did not move. Try again."
     },
     "invalid_auth": {
       "message": "The Home Server rejects the password."
@@ -285,6 +354,9 @@
     },
     "position_unknown": {
       "message": "The position is not known yet. Open or close the cover completely once."
+    },
+    "refresh_failed": {
+      "message": "The current state could not be fetched from the Home Server. Try again."
     },
     "storage_failed": {
       "message": "The value could not be saved, so the old one stays. The log has the details."

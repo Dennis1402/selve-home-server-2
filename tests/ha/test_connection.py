@@ -372,9 +372,9 @@ async def test_expected_state_does_not_replace_fetched_state(
 @pytest.mark.parametrize(
     ("key", "message"),
     [
-        ("cm_0000006d", "command_superseded"),
+        ("cm_0000006d", "command_superseded_down"),
         # The other members have not moved, so the rejection is what matters
-        ("group_cm_00000002", "command_failed"),
+        ("group_cm_00000002", "command_failed_down"),
     ],
 )
 async def test_newer_command_wins(  # noqa: PLR0917

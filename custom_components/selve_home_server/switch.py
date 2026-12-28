@@ -14,7 +14,13 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .const import CMD_AUTOMATIC, CMD_MANUAL, CMD_OFF, CMD_ON
 from .coordinator import SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
-from .models import ActuatorProfile, DeviceFlags, DeviceKind, SelveDevice
+from .models import (
+    ActuatorProfile,
+    DeviceFlags,
+    DeviceKind,
+    SelveDevice,
+    SelveSystem,
+)
 
 # The client sends one command at a time. With a limit here, a newer command could not
 # replace an older one that still waits, and a rejected one would hold up the others.
@@ -62,9 +68,12 @@ class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
             self._attr_translation_key = TRANSLATION_KEYS[
                 ActuatorProfile(device.profile)
             ]
-            self._attr_device_class = SwitchDeviceClass.SWITCH
-        elif not device.is_group:
-            self._attr_device_class = SwitchDeviceClass.OUTLET
+        if not device.is_group:
+            # The server does not tell what an iveo device is. Most of them are plugs.
+            is_outlet = device.is_plug or device.system is SelveSystem.IVEO
+            self._attr_device_class = (
+                SwitchDeviceClass.OUTLET if is_outlet else SwitchDeviceClass.SWITCH
+            )
 
     async def async_added_to_hass(self) -> None:
         """Restore the last state of an iveo switch, which nobody else knows."""

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from itertools import product
 import json
 from time import perf_counter
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 import pytest
@@ -148,8 +150,54 @@ def test_password_with_needless_escapes(password: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "password",
+    [
+        "back\\slash-ö",
+        "100%safe",
+        "\\%",
+        "%\\",
+        "a\\\\b%%c",
+        "\\ü%/\"'",
+        # Its own characters look like the escape
+        "x\\u005c%u0025y",
+        "\\%5C\\",
+    ],
+)
+@pytest.mark.parametrize(
+    ("escaped", "is_url"),
+    [
+        *product(["\\", "%", "\\%"], [False, True]),
+        # Nobody would do this with the digits of a URL
+        ("everything", False),
+    ],
+)
+@pytest.mark.parametrize("upper", [False, True])
+def test_password_with_escaped_backslash_or_percent_sign(
+    password: str, escaped: str, is_url: bool, upper: bool
+) -> None:
+    """Some libraries write these two as a number as well, also inside of a URL."""
+    text = quote(password, safe="") if is_url else password
+    shown = "".join(
+        f"\\u{ord(char):04{'X' if upper else 'x'}}"
+        if escaped == "everything" or char in escaped
+        else json.dumps(char)[1:-1]
+        for char in text
+    )
+    pattern = _secret_pattern(password)
+    for form in (shown, json.dumps(shown)[1:-1]):
+        assert pattern.sub("***", f"bad <{form}>") == "bad <***>"
+
+
+@pytest.mark.parametrize(
     ("password", "part"),
     [
+        pytest.param("\\u005c" * 21 + "!", "\\u005c", id="escaped backslashes"),
+        pytest.param("\\u005c" * 21 + "!", "\\u005cu005c", id="mixed backslashes"),
+        pytest.param("\\u00255C" * 16 + "!", "\\u00255C", id="backslashes of a URL"),
+        pytest.param("%" * 128 + "!", "\\u0025", id="escaped percent signs in JSON"),
+        pytest.param("\\%" * 64 + "!", "\\u005c\\u0025", id="both in turn"),
+        pytest.param("\\%" * 64 + "!", "\\\\\\\\u0025", id="both side by side"),
+        pytest.param("%u0025" * 21 + "!", "\\u0025u0025", id="similar letters"),
         pytest.param("a" * 128 + "!", "a", id="almost the password"),
         pytest.param('\\"' * 64 + "!", "\\" * 5 + '"', id="escaped quotes"),
         pytest.param("\\ö" * 64 + "!", "\\" * 5 + "u00f6", id="escaped umlauts"),

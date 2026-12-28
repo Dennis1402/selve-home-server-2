@@ -145,11 +145,12 @@ async def test_nan_is_no_value(
 
 
 @pytest.mark.parametrize(
-    ("service", "data", "command"),
+    ("service", "data", "commands"),
     [
-        ("cover.set_cover_position", {"position": 40}, "moveDown"),
-        ("cover.close_cover", {}, "moveDown"),
-        ("cover.stop_cover", {}, "stop"),
+        # Only this one would not end by itself where it should
+        ("cover.set_cover_position", {"position": 40}, ["moveDown", "stop"]),
+        ("cover.close_cover", {}, ["moveDown"]),
+        ("cover.stop_cover", {}, ["stop"]),
     ],
 )
 async def test_reload_while_a_command_is_on_its_way(  # noqa: PLR0917
@@ -159,7 +160,7 @@ async def test_reload_while_a_command_is_on_its_way(  # noqa: PLR0917
     entity_id: Find,
     service: str,
     data: dict[str, Any],
-    command: str,
+    commands: list[str],
 ) -> None:
     """Nobody follows the motor, so its position is unknown and not the old one."""
     entry = await setup(travel())
@@ -170,9 +171,9 @@ async def test_reload_while_a_command_is_on_its_way(  # noqa: PLR0917
     assert position_of(hass, cover) is None
     await task
     assert old._planned_stops == {}
-    # Enough for a stop that the old cover would have planned
+    # Enough for another stop that the old cover would have planned
     await asyncio.sleep(0.8)
-    assert gateway.commands == [("04", command, None)]
+    assert gateway.commands == [("04", command, None) for command in commands]
     assert position_of(hass, cover) is None
 
 

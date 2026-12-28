@@ -36,7 +36,7 @@ MODELS = {
     "group": "Group",
     "plug": "Plug",
     "iveo_plug": "Plug",
-    "cover": "Drive",
+    "cover": "Motor",
     "sensor": "Sensor",
 }
 

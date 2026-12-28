@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from http import HTTPStatus
 from ipaddress import IPv4Address, IPv6Address, ip_address
+from itertools import product
 import json
 import logging
 import re
@@ -57,6 +58,8 @@ _ERROR = "XC_ERR"
 # Firmware 1.14.1 sends this when it gets several commands in a row (issue 4)
 _REJECTED = "010000"
 _AUTH_HINTS = ("auth", "password", "passwort", "access denied", "unauthorized")
+# The backslash that starts an escape in JSON. Each level of JSON doubles it.
+_ESCAPE = r"\\{1,4}"
 
 
 class SelveError(Exception):
@@ -276,52 +279,73 @@ def _secret_pattern(secret: str) -> re.Pattern[str]:
     Each character can be plain, or escaped as in a URL or in JSON. Which ones are
     escaped differs between libraries, so a fixed list of forms would miss some.
 
-    A percent sign is an exception. If a text has any escapes of a URL, then it is
-    escaped as well. So there is one pattern for each case, and in neither of them a
-    text can be read in two ways. Otherwise, the time could double with each character.
+    The percent sign and the backslash are exceptions, because they also start an
+    escape. If a text has any escapes of a URL, then a percent sign is escaped as well.
+    And a library writes each of the two signs either always as a number in JSON, or
+    never. So there is one pattern for each case, and in none of them a text can be read
+    in two ways. Otherwise, the time could double with each character.
     """
     # The ends of a text of the server are stripped. Several backslashes in a row are
     # one here, because each level of JSON doubles them.
     text = re.sub(r"\\+", r"\\", secret.strip() or secret)
-    pattern = _secret_forms(text, is_percent_escaped=True)
-    if "%" in text:
-        pattern += f"|{_secret_forms(text, is_percent_escaped=False)}"
-    return re.compile(pattern, re.IGNORECASE)
+    cases = product(
+        (True, False) if "%" in text else (True,),
+        ("%", f"{_ESCAPE}u0025"),
+        (True, False) if "\\" in text else (False,),
+    )
+    return re.compile(
+        "|".join(_secret_forms(text, *case) for case in cases), re.IGNORECASE
+    )
 
 
-def _secret_forms(text: str, *, is_percent_escaped: bool) -> str:
-    """Return a pattern in which each character has only one way to match."""
+def _secret_forms(
+    text: str, is_percent_escaped: bool, percent: str, is_backslash_a_number: bool
+) -> str:
+    """Return a pattern in which each character has only one way to match.
+
+    ``percent`` is how a percent sign is written, also in the escapes of a URL.
+    """
+    if is_backslash_a_number:
+        # Also inside of a URL, where it is %5C
+        numbers = "(?:005C|00255C)" if is_percent_escaped else "005C"
+        backslash = f"{_ESCAPE}u{numbers}"
+    elif is_percent_escaped and percent == "%":
+        backslash = r"\\|%5C"
+    else:
+        # Next to a plain percent sign, the escaped form could also be the start of the
+        # characters that follow
+        backslash = r"\\"
     pattern = previous = ""
     for char in text:
-        in_url = "".join(f"%{byte:02X}" for byte in char.encode(errors="replace"))
         if char == "\\":
-            # Next to a plain percent sign, the escaped form could also be the start of
-            # the characters that follow
-            choices = [r"\\", in_url] if is_percent_escaped else [r"\\"]
-            pattern += f"(?:{'|'.join(choices)}){{1,16}}"
-        elif char == "%":
-            pattern += in_url if is_percent_escaped else char
+            pattern += f"(?:{backslash}){{1,16}}"
+            previous = char
+            continue
+        in_url = "".join(
+            f"{percent}{byte:02X}" for byte in char.encode(errors="replace")
+        )
+        if char == "%":
+            forms = {in_url if is_percent_escaped else percent}
         else:
-            forms = {char, in_url}
-            if char == " ":
-                forms.add("+")
-            if not char.isprintable():
-                # See clean_text
-                forms.add(" ")
             in_json = {json.dumps(char)[1:-1]}
             if char.isascii():
                 # Some libraries escape more than they have to
                 in_json.add(f"\\u{ord(char):04x}")
             if char == "/":
                 in_json.add("\\/")
-            if previous == "\\":
-                # The one before has already matched all backslashes in a row
-                in_json = {form.removeprefix("\\") for form in in_json}
-            forms |= in_json
-            choices = [
-                re.escape(form).replace(r"\\", r"\\{1,4}") for form in sorted(forms)
-            ]
-            pattern += f"(?:{'|'.join(choices)})"
+            plain = {char}
+            if char == " ":
+                plain.add("+")
+            if not char.isprintable():
+                # See clean_text
+                plain.add(" ")
+            forms = {in_url} | {
+                re.escape(form).replace(r"\\", _ESCAPE) for form in plain | in_json
+            }
+        if previous == "\\" and not is_backslash_a_number:
+            # The one before has already matched all backslashes in a row
+            forms = {form.removeprefix(_ESCAPE) for form in forms}
+        pattern += f"(?:{'|'.join(sorted(forms))})"
         previous = char
     return pattern
 
