@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from unittest.mock import patch
 
 import aiohttp
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.selve_home_server import push
+from custom_components.selve_home_server.const import DOMAIN
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from tests.gateway import Gateway
+from tests.gateway import MAC, PASSWORD, Gateway
 
 from .common import Find, Setup, call, position_of, refresh, state_of
 from .test_groups import FIRST, GROUP, SECOND, group, times
@@ -51,6 +54,85 @@ async def test_move_that_never_left_keeps_the_position(
     cover = entity_id("cover", IVEO)
     entry.runtime_data.client.host = "127.0.0.1:1"
     with pytest.raises(HomeAssistantError):
+        await call(hass, "cover.set_cover_position", cover, position=50)
+    assert gateway.commands == []
+    assert position_of(hass, cover) == 100
+
+
+@pytest.mark.parametrize(
+    ("unique_id", "answer"),
+    [
+        # The entry is known by its MAC address, and the answer has none for a moment
+        (None, {"mac": ""}),
+        # The entry is known by the sid, and the server later also reports its MAC
+        ("CLOUD-ID", {"mac": ""}),
+        ("CLOUD-ID", {"mac": MAC.replace(":", "-")}),
+    ],
+)
+async def test_server_without_its_mac_is_still_the_same(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    entity_id: Find,
+    unique_id: str | None,
+    answer: dict[str, str],
+) -> None:
+    """An answer that lacks the known value is no proof of another server."""
+    if unique_id is not None:
+        gateway.info["mac"] = ""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=unique_id or MAC,
+        title="SELVE-Home",
+        data={"host": gateway.host, "password": PASSWORD},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    gateway.info.update(answer)
+    entry.runtime_data._info_expires = 0
+    await refresh(hass, entry)
+    assert entry.runtime_data.last_update_success
+    cover = er.async_get(hass).async_get_entity_id(
+        "cover", DOMAIN, f"{entry.unique_id}_cm_0000006d"
+    )
+    assert cover is not None
+    assert state_of(hass, cover).state == "open"
+
+
+async def test_other_sid_is_another_server(
+    hass: HomeAssistant, gateway: Gateway
+) -> None:
+    """An entry known by the sid refuses a server with another sid."""
+    gateway.info["mac"] = ""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="CLOUD-ID",
+        title="SELVE-Home",
+        data={"host": gateway.host, "password": PASSWORD},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    gateway.info["sid"] = "OTHER"
+    entry.runtime_data._info_expires = 0
+    await refresh(hass, entry)
+    assert not entry.runtime_data.last_update_success
+
+
+async def test_connect_timeout_keeps_the_position(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A connection that is not built in time has sent nothing."""
+    entry = await setup(TRAVEL)
+    cover = entity_id("cover", IVEO)
+    with (
+        patch.object(
+            entry.runtime_data.client,
+            "_async_exchange",
+            side_effect=aiohttp.ConnectionTimeoutError(),
+        ),
+        pytest.raises(HomeAssistantError),
+    ):
         await call(hass, "cover.set_cover_position", cover, position=50)
     assert gateway.commands == []
     assert position_of(hass, cover) == 100

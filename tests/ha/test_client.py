@@ -182,6 +182,18 @@ async def test_timeout_does_not_block_the_next_request(
     await asyncio.wait_for(client.async_get_states(), 1)
 
 
+async def test_connect_timeout_means_nothing_was_sent(client: SelveClient) -> None:
+    """A connection that is not built in time has not carried the command."""
+    with (
+        patch.object(
+            client, "_async_exchange", side_effect=aiohttp.ConnectionTimeoutError()
+        ),
+        pytest.raises(SelveConnectionError) as error,
+    ):
+        await client.async_send_command("01", "moveDown")
+    assert not error.value.outcome_unknown
+
+
 async def test_step_is_never_sent_twice(gateway: Gateway, client: SelveClient) -> None:
     """A step is not repeated, because the slats would turn twice."""
     gateway.drop_next = 1

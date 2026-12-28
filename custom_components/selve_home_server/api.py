@@ -579,4 +579,7 @@ def _was_dropped(err: Exception) -> bool:
 
 def _never_sent(err: Exception) -> bool:
     """Return True if the request did not leave Home Assistant."""
-    return isinstance(err, aiohttp.ClientConnectorError)
+    # A timeout while the connection is built means nothing was sent yet
+    return isinstance(
+        err, (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+    )

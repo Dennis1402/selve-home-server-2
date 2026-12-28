@@ -237,6 +237,18 @@ def travel_store(hass: HomeAssistant, entry_id: str) -> TravelStore:
     return TravelStore(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}")
 
 
+def _is_same_server(expected: str, info: GatewayInfo) -> bool:
+    """Return False only if the server identifies itself as another one.
+
+    An entry is known by the MAC address, or by the sid if the server had none.
+    An answer without that value, for example shortly after a start, proves nothing.
+    """
+    if ":" in expected:
+        return info.mac in (None, expected)
+    sid = str(info.raw.get("sid") or "").strip()
+    return sid in ("", expected)
+
+
 def _command_error(kind: str, command: str, **placeholders: str) -> HomeAssistantError:
     """Return an error that names a command in the language of the user."""
     if (number := POSITION_NUMBERS.get(command)) is not None:
@@ -634,7 +646,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def _check_identity(self, info: GatewayInfo) -> None:
         """Refuse another server, which may have got the address of this one."""
         expected = self.config_entry.unique_id
-        if expected and info.unique_id != expected:
+        if expected and not _is_same_server(expected, info):
             self._slow_down()
             raise UpdateFailed(
                 translation_domain=DOMAIN,
