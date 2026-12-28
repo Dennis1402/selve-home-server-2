@@ -268,7 +268,7 @@ async def test_stop_a_member_before_it_starts(
     with pytest.raises(HomeAssistantError, match="replaced"):
         await move
     await busy
-    gateway.delay = 0
+    # The stop takes as long as the start, as the integration expects it
     await asyncio.sleep(1)
     assert gateway.commands == [
         ("04", "stop", None),

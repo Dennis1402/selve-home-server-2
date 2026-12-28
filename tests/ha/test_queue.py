@@ -258,7 +258,7 @@ async def test_iveo_group_and_position_of_a_member(
     old = await start(hass, "cover.close_cover", group)
     await call(hass, "cover.set_cover_position", cover, position=40)
     await asyncio.gather(busy, old)
-    gateway.delay = 0
+    # The stop takes as long as the start, as the integration expects it
     await asyncio.sleep(1)
     commands = [
         ("11", "moveDown", None),
