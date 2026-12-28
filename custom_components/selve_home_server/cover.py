@@ -34,6 +34,7 @@ from .const import (
     MAX_STOP_LEAD,
     MAX_TRAVEL_TIME,
     MIN_TRAVEL_TIME,
+    UNLOAD_STOP_TIMEOUT,
 )
 from .coordinator import Motor, SelveConfigEntry, SelveCoordinator
 from .entity import SelveEntity, async_add_devices
@@ -321,6 +322,9 @@ class SelveCover(SelveBaseCover):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="learning_too_short"
             )
+        # The timeout can come a little late. The storage drops a longer time when it is
+        # loaded.
+        duration = min(duration, MAX_TRAVEL_TIME)
         self._is_learning_busy = True
         try:
             await self.coordinator.async_store_now(
@@ -801,16 +805,22 @@ class SelveCover(SelveBaseCover):
         self._finish_estimate()
 
     async def async_will_remove_from_hass(self) -> None:
-        """Cancel timers."""
+        """Stop a movement that only this cover would have ended, and cancel timers."""
         self._is_removed = True
+        plan_id = self._plan_id
+        # Not if the planned stop is already on its way. A motor that stands still could
+        # take a second one for a different command.
+        has_to_stop = self._cancel_timed_stop is not None or (
+            self._is_stop_open and self._stop_command is None
+        )
         is_command_open = (
             self.device.position is None
             and self.coordinator.travel_times(self.device_key).configured
             and self.coordinator.has_open_movement(self.device_key)
         )
         if self._cancel_timed_stop is not None or self._is_stop_open or is_command_open:
-            # Nobody will stop the motor anymore, or notice that it starts, so its
-            # position is unknown
+            # Nobody will know if the motor was stopped in time, or notice that it
+            # starts, so its position is unknown
             self.async_cancel_plans()
             self._forget_position()
         elif self._estimator.direction:
@@ -822,7 +832,29 @@ class SelveCover(SelveBaseCover):
         if self._cancel_tick is not None:
             self._cancel_tick()
             self._cancel_tick = None
+        if has_to_stop:
+            # Only now, so that nothing else can happen while it waits
+            await self._async_stop_before_removal(plan_id)
         await super().async_will_remove_from_hass()
+
+    async def _async_stop_before_removal(self, plan_id: int) -> None:
+        """Try to stop an iveo motor that would go on to its end otherwise.
+
+        With the ID of the planned stop, it is dropped if a newer movement was sent.
+        """
+        try:
+            async with asyncio.timeout(UNLOAD_STOP_TIMEOUT):
+                await self.coordinator.async_send_command(
+                    self.device, CMD_STOP, plan_id=plan_id
+                )
+        except (HomeAssistantError, TimeoutError) as err:
+            if not isinstance(err.__cause__, SelveSupersededError):
+                _LOGGER.warning(
+                    "%s was not stopped before it was removed, and may go on to its "
+                    "end: %s",
+                    self.entity_id,
+                    str(err) or type(err).__name__,
+                )
 
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:

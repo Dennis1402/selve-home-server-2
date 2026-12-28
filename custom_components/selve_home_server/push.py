@@ -54,9 +54,38 @@ class UpdateBudget:
 class _ChangeProtocol(asyncio.DatagramProtocol):
     """Ask for a refresh when the gateway reports an event."""
 
-    def __init__(self, address: str, refresh: Debouncer[Any]) -> None:
+    def __init__(
+        self,
+        address: str,
+        refresh: Debouncer[Any],
+        transports: set[asyncio.BaseTransport],
+    ) -> None:
         self._address = address
         self._refresh = refresh
+        # The open ones of all ports, which this one belongs to until it is closed
+        self._transports = transports
+        self._transport: asyncio.BaseTransport | None = None
+        self._has_failed = False
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """Note the transport, so that it can be closed."""
+        self._transport = transport
+        self._transports.add(transport)
+
+    def error_received(self, exc: Exception) -> None:
+        """Note an error of the network. The port stays open."""
+        if not self._has_failed:
+            # Only the first one, because they can come in large numbers
+            self._has_failed = True
+            _LOGGER.debug("Receiving change notices failed: %s", exc)
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        """Forget the transport. Regular polling goes on without the notices."""
+        if self._transport is not None:
+            self._transports.discard(self._transport)
+            self._transport = None
+        if exc is not None:
+            _LOGGER.debug("Change notices on one UDP port ended: %s", exc)
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         """Handle a datagram from the network."""
@@ -89,7 +118,7 @@ async def async_listen_for_changes(
     hass: HomeAssistant, coordinator: SelveCoordinator
 ) -> CALLBACK_TYPE:
     """Start listening and return a function that stops it."""
-    transports: list[asyncio.DatagramTransport] = []
+    transports: set[asyncio.BaseTransport] = set()
     budget = UpdateBudget(monotonic())
 
     async def update() -> None:
@@ -110,7 +139,7 @@ async def async_listen_for_changes(
     @callback
     def stop() -> None:
         refresh.async_shutdown()
-        for transport in transports:
+        for transport in tuple(transports):
             transport.close()
 
     host = re.sub(r":[0-9]+$", "", coordinator.client.host)
@@ -125,8 +154,8 @@ async def async_listen_for_changes(
         sock: socket.socket | None = None
         try:
             sock = _create_socket(port, group)
-            transport, _ = await hass.loop.create_datagram_endpoint(
-                lambda: _ChangeProtocol(address, refresh), sock=sock
+            await hass.loop.create_datagram_endpoint(
+                lambda: _ChangeProtocol(address, refresh, transports), sock=sock
             )
         except OSError as err:
             if sock is not None:
@@ -138,6 +167,4 @@ async def async_listen_for_changes(
                 sock.close()
             stop()
             raise
-        else:
-            transports.append(transport)
     return stop

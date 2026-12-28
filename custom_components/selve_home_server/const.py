@@ -44,6 +44,9 @@ MAX_STOP_LEAD: Final = 0.5
 STOP_WINDOW: Final = 2.0
 # If the stop does not come, the update waits this many seconds longer
 STOP_MARGIN: Final = 0.5
+# Before a cover is unloaded on its way to a position, it is stopped. The unloading
+# waits no longer than this many seconds for it.
+UNLOAD_STOP_TIMEOUT: Final = 3.0
 # Many stops in a row hold up an update no longer than this
 MAX_UPDATE_DELAY: Final = 5.0
 # A server that restarts is back within seconds, but one that moves many motors can

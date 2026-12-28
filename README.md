@@ -122,7 +122,7 @@ If the position is reported or calculated, saving only works while the cover sta
 ## Troubleshooting
 
 - **A device is missing or recognized wrongly:** Go to **Devices & services > SELVE Home Server 2 > Download diagnostics** and attach the file to an [issue](https://github.com/Dennis1402/selve-home-server-2/issues). It contains the raw data of all devices. Password, network data and group names are redacted, and numbers replace the radio addresses. Home Assistant itself adds general information, such as its version, the time zone and the list of your custom integrations.
-- **New IP address:** The integration takes it over as soon as Home Assistant sees it through DHCP and the old address no longer answers. Otherwise, use **Reconfigure**.
+- **New IP address:** The integration takes it over as soon as Home Assistant sees it through DHCP, the old address no longer answers, and the server identifies itself at the new one without the password. Otherwise, use **Reconfigure**.
 - **Password changed or removed:** If the Home Server rejects the saved password, Home Assistant asks for the new one. If it no longer needs one, remove it with **Reconfigure**.
 
 ## Removal

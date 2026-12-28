@@ -902,10 +902,10 @@ async def test_update_during_a_write(
     assert coordinator._travel_changed
 
 
-async def test_cancelled_write_is_repeated(
+async def test_cancelled_write_keeps_the_new_value(
     hass: HomeAssistant, hass_storage: dict[str, Any], setup: Setup
 ) -> None:
-    """The file may have the new value then, so it has to be written again."""
+    """The file may have it already, so the old one must not be written over it."""
     entry = await setup({"iv_01": {**TIMES, "saved_position_1": 40}})
     coordinator = entry.runtime_data
     write = coordinator._store.async_save
@@ -919,10 +919,10 @@ async def test_cancelled_write_is_repeated(
         pytest.raises(asyncio.CancelledError),
     ):
         await coordinator.async_save_position("iv_01", 1, 70)
-    assert coordinator.saved_position("iv_01", 1) == 40
+    assert coordinator.saved_position("iv_01", 1) == 70
     await coordinator.async_save_now()
     saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["iv_01"]
-    assert saved["saved_position_1"] == 40
+    assert saved["saved_position_1"] == 70
 
 
 @pytest.mark.parametrize("error", [WriteError("disk full"), OSError("read-only")])

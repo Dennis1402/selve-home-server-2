@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import traceback
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant.components import network
@@ -53,9 +55,12 @@ from .const import (
 )
 from .coordinator import SelveConfigEntry
 from .discovery import FoundGateway, async_find_gateways
-from .models import GatewayInfo
+from .models import GatewayInfo, without_links
 
 _LOGGER = logging.getLogger(__name__)
+
+# For a new address that nobody has confirmed yet
+VERIFY_TIMEOUT = aiohttp.ClientTimeout(total=5)
 
 PASSWORD_SELECTOR = TextSelector(
     TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
@@ -125,7 +130,10 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
         if (
             entry is not None
             and entry.data.get(CONF_HOST) != discovery_info.ip
-            and await self._async_still_answers(entry)
+            and (
+                await self._async_still_answers(entry)
+                or not await self._async_is_at(discovery_info.ip, entry)
+            )
         ):
             return self.async_abort(reason="already_configured")
         self._abort_if_unique_id_configured(updates={CONF_HOST: discovery_info.ip})
@@ -244,6 +252,25 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
             return False
         return info.unique_id == entry.unique_id
 
+    async def _async_is_at(self, host: str, entry: SelveConfigEntry) -> bool:
+        """Return True if the server identifies itself at a new address.
+
+        It is asked without the password. After the address is taken over, every
+        request sends the password there, so any doubt keeps the old one.
+        """
+        try:
+            client = SelveClient(
+                async_get_clientsession(self.hass), host, timeout=VERIFY_TIMEOUT
+            )
+            info = await client.async_get_info()
+        except SelveError as err:
+            _LOGGER.debug(
+                "The new address was not confirmed, so the old one stays: %s",
+                type(err).__name__,
+            )
+            return False
+        return info.unique_id == entry.unique_id
+
     async def _async_check(self, host: str, password: str) -> GatewayInfo | None:
         """Test the connection. On failure, keep the reason for the form."""
         self._errors, self._detail = {}, ""
@@ -259,10 +286,18 @@ class SelveConfigFlow(ConfigFlow, domain=DOMAIN):
         except SelveAuthError:
             self._errors["base"] = "invalid_auth"
         except SelveError as err:
-            self._detail = str(err)
+            self._detail = without_links(str(err))
             self._errors["base"] = "unexpected_answer"
-        except Exception:
-            _LOGGER.exception("Unexpected error while connecting")
+        except Exception as err:
+            # Not the text or the traceback, because these can contain the URL and with
+            # it the password. The place is enough to find the reason.
+            place = traceback.extract_tb(err.__traceback__)[-1]
+            _LOGGER.error(
+                "Unexpected error while connecting: %s in %s, line %s",
+                type(err).__name__,
+                place.name,
+                place.lineno,
+            )
             self._errors["base"] = "unknown"
         else:
             return info

@@ -855,7 +855,7 @@ async def test_cancelled_command_while_the_planned_stop_is_sent(
 async def test_unloading_does_not_restore_the_planned_stop(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
-    """Without its entity, nobody stops the motor, so the position is unknown."""
+    """The motor is stopped right away instead, before the command that waits."""
     entry = await setup(travel(100))
     coordinator = entry.runtime_data
     cover = entity_id("cover", IVEO)
@@ -870,7 +870,9 @@ async def test_unloading_does_not_restore_the_planned_stop(
         await old
     await busy
     await asyncio.sleep(0.6)
-    assert gateway.commands == [("04", "moveDown", None)]
+    # The server may have got the other command before it was cancelled
+    assert gateway.commands[:2] == [("04", "moveDown", None), ("04", "stop", None)]
+    assert [name for _, name, _ in gateway.commands].count("stop") == 1
     assert coordinator._planned_stops == {}
     assert coordinator.estimator(IVEO).position(monotonic()) is None
 

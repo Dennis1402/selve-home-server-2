@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Coroutine, Iterator, Mapping
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -245,6 +245,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         # With the command and its value
         self._latest_replacing: dict[str, tuple[int, str, int | None]] = {}
         self._latest_sent: dict[str, int] = {}
+        # The same, but with those that were cancelled on their way. They replace no
+        # planned stop, but may have moved the motor all the same.
+        self._latest_attempts: dict[str, int] = {}
         # How many movements of a motor still wait or are on their way
         self._open_movements: Counter[str] = Counter()
         # What commands have changed, as long as an update may not know it yet
@@ -320,6 +323,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         self._failures = 0
         self._gap_started = None
+        self._prune()
         await self._async_load_details(give_up)
         devices = self._keep_positions(self._apply_expectations(self._parse()))
         self._async_sync_group_names(devices)
@@ -446,6 +450,33 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if key in changed:
                 changed[key] = _with_expected(changed[key], expected)
         return changed
+
+    def _prune(self) -> None:
+        """Forget what was only noted for devices that the server no longer has.
+
+        Travel times and positions stay, because a device can come back. So do notes
+        that a command or a planned stop still needs.
+        """
+        current = {
+            device_key(raw) for raw in self.raw_states if isinstance(raw, Mapping)
+        }
+        notes: list[dict[str, Any]] = [
+            self._details,
+            self._attempts,
+            self._next_attempts,
+            self._group_names,
+            self._position_gaps,
+            self._latest_commands,
+            self._latest_movements,
+            self._latest_replacing,
+            self._latest_sent,
+            self._latest_attempts,
+        ]
+        for key in {key for note in notes for key in note} - current:
+            if self.has_open_movement(key) or key in self._planned_stops:
+                continue
+            for note in notes:
+                note.pop(key, None)
 
     def _keep_positions(
         self, devices: dict[str, SelveDevice]
@@ -687,7 +718,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     def last_movement(self, key: str) -> int:
         """Return the number of the last command that may have moved a motor."""
-        return self._latest_sent.get(key, 0)
+        return self._latest_attempts.get(key, 0)
 
     async def async_send_command(
         self,
@@ -810,6 +841,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             yield
         finally:
             self._open_movements.subtract(keys)
+            for key in keys:
+                if self._open_movements[key] <= 0:
+                    del self._open_movements[key]
 
     def has_open_movement(self, key: str) -> bool:
         """Return True while a movement of a motor waits or is on its way."""
@@ -858,7 +892,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         async def send() -> float:
             """Send it, and let planned stops know, unless it fails."""
-            before: dict[str, int] = {}
+            before: list[dict[str, int]] = []
             sent = 0.0
 
             def on_send() -> None:
@@ -866,8 +900,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 sent = monotonic()
                 # A repetition is no new command
                 if command in REPLACING and not before:
-                    before.update({key: self._latest_sent.get(key, 0) for key in keys})
-                    self._latest_sent.update(dict.fromkeys(keys, next(self._numbers)))
+                    before.extend(self._note_sent(keys))
 
             try:
                 await self.client.async_send_command(
@@ -876,10 +909,14 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             except SelveError:
                 # The motor is still on its old way. A planned stop that waits behind
                 # this command asks only after this.
-                self._latest_sent.update(before)
+                self._restore_sent(before)
                 raise
             except asyncio.CancelledError:
                 if before:
+                    # Nobody knows if it has arrived. If a planned stop already waits
+                    # behind it, a motor that stands still is better than one that
+                    # goes on to its end.
+                    self._restore_sent(before[:1])
                     self._async_lose_track(targets)
                 raise
             return monotonic() - sent
@@ -890,7 +927,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if not device.has_feedback or command in NOT_REPEATABLE:
                 raise
             await asyncio.sleep(REPEAT_DELAY)
-            if any(latest[key] != this_command for key in keys):
+            # If a device has vanished meanwhile, nothing is noted for it anymore
+            if any(latest.get(key) != this_command for key in keys):
                 # The repetition would undo a newer command
                 if is_superseded():
                     raise SelveSupersededError(
@@ -904,6 +942,24 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 device.sid,
             )
         return await send()
+
+    def _note_sent(self, keys: list[str]) -> list[dict[str, int]]:
+        """Note that a movement is sent, and return what was noted before.
+
+        The first part is about planned stops, the second one about possible movements.
+        """
+        notes = (self._latest_sent, self._latest_attempts)
+        before = [{key: note.get(key, 0) for key in keys} for note in notes]
+        numbers = dict.fromkeys(keys, next(self._numbers))
+        for note in notes:
+            note.update(numbers)
+        return before
+
+    def _restore_sent(self, before: list[dict[str, int]]) -> None:
+        """Take back what was noted, or only its first part."""
+        notes = (self._latest_sent, self._latest_attempts)
+        for note, old in zip(notes, before, strict=False):
+            note.update(old)
 
     @callback
     def _async_lose_track(self, targets: list[SelveDevice]) -> None:
@@ -1013,25 +1069,39 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         If this fails, the old values stay, also for the next update.
         """
+        await self._async_finish(self._async_store(key, values))
+
+    async def _async_finish(self, job: Coroutine[Any, Any, None]) -> None:
+        """Do something with the storage to its end, even if the caller is cancelled.
+
+        A thread that writes a file cannot be stopped. Without this, the lock would be
+        released too early. The next write could then be replaced by the older one, and
+        the file and the values in memory would differ.
+        """
+        await asyncio.shield(self.hass.async_create_task(job, f"{DOMAIN} storage"))
+
+    async def _async_store(self, key: str, values: Mapping[str, float | None]) -> None:
+        """Write new values for a cover, and use them afterwards."""
         async with self._store_lock:
             if self._is_storage_closed:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="storage_failed"
                 )
             revision = self._travel_revision
-            is_written = False
             try:
                 await self._async_write(self._travel_with(key, values))
-                is_written = True
             except (OSError, HomeAssistantError) as err:
+                # The attempt has used up what was waiting
+                self._async_save_later()
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="storage_failed"
                 ) from err
-            finally:
-                if not is_written:
-                    # The attempt has used up what was waiting. And if it was only
-                    # cancelled, the file may have the new values.
-                    self._async_save_later()
+            except asyncio.CancelledError:
+                # Only when Home Assistant ends. The file may have the new values, so
+                # the old ones must not be written over them.
+                self._travel = self._travel_with(key, values)
+                self._async_save_later()
+                raise
             # Not the copy, because a movement may have changed something meanwhile
             self._travel = self._travel_with(key, values)
             if self._travel_revision == revision:
@@ -1046,15 +1116,20 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
     @callback
     def _async_save_later(self) -> None:
-        if self._is_storage_closed:
-            return
+        # Also while the storage is being closed, so that the last write has everything
         self._travel_revision += 1
-        self._store.async_delay_save(lambda: self._travel, 5)
+        if not self._is_storage_closed:
+            self._store.async_delay_save(lambda: self._travel, 5)
 
     async def async_save_now(self) -> None:
         """Write what is still waiting, because a reload reads it right away."""
+        if not self._is_storage_closed:
+            await self._async_finish(self._async_save())
+
+    async def _async_save(self, *, is_last: bool = False) -> None:
         async with self._store_lock:
-            if not self._travel_changed:
+            # It may have been closed while this waited for the lock
+            if not self._travel_changed or (self._is_storage_closed and not is_last):
                 return
             revision = self._travel_revision
             # Home Assistant has logged the error, and the values are still waiting
@@ -1068,9 +1143,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         A command can get its answer after its entry was unloaded. What it saves then
         would replace newer values, or bring back the file of a deleted entry.
         """
-        # Before the write, so that nothing is scheduled in the meantime
+        if self._is_storage_closed:
+            return
+        # Before the write, so that nothing is scheduled in the meantime. The last write
+        # waits for one that is already running, so nothing can replace it.
         self._is_storage_closed = True
-        await self.async_save_now()
+        await self._async_finish(self._async_save(is_last=True))
 
     async def _async_write(self, data: dict[str, dict[str, float | None]]) -> None:
         """Write the storage, and raise an error if this fails."""

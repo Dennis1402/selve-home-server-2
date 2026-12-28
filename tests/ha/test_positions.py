@@ -370,14 +370,18 @@ async def test_late_stop_does_not_hit_a_new_command(
 
 
 async def test_reload_before_planned_stop(
-    hass: HomeAssistant, setup: Setup, entity_id: Find
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
-    """Nobody stops the motor after a reload, so its position is unknown."""
+    """The motor is stopped at once, somewhere on its way to the target."""
     entry = await setup(FAST)
     cover = entity_id("cover", "iv_01")
     await call(hass, "cover.set_cover_position", cover, position=40)
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
+    assert position_of(hass, cover) is None
+    # Enough for a second stop at the target
+    await asyncio.sleep(0.8)
+    assert names(gateway) == ["moveDown", "stop"]
     assert position_of(hass, cover) is None
 
 

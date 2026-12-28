@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from time import perf_counter
 from typing import Any
 
 import aiohttp
@@ -10,8 +11,11 @@ import pytest
 from yarl import URL
 
 from custom_components.selve_home_server.api import (
+    MAX_ERROR_SIZE,
     SelveClient,
     SelveError,
+    _error_from,
+    _secret_pattern,
     parse_response,
 )
 from custom_components.selve_home_server.models import (
@@ -90,6 +94,13 @@ def test_senseless_numbers(value: Any) -> None:
         " spaces ",
         "100%+a/b?c=d&e",
         "\U0001f600x",
+        # Its own characters look like escapes
+        "pa\\%5Cx",
+        "100%25",
+        '\\"\\"x',
+        "\\ö\\ö",
+        # Long, and with everything at once
+        'aA1!\\"%ö &' * 13,
     ],
 )
 async def test_password_is_redacted_in_every_form(password: str) -> None:
@@ -113,3 +124,44 @@ async def test_password_is_redacted_in_every_form(password: str) -> None:
             assert shown.removeprefix("http://host/cmd?auth=").strip(" +") == "***", (
                 message
             )
+
+
+@pytest.mark.parametrize(
+    ("password", "part"),
+    [
+        pytest.param("a" * 128 + "!", "a", id="almost the password"),
+        pytest.param('\\"' * 64 + "!", "\\" * 5 + '"', id="escaped quotes"),
+        pytest.param("\\ö" * 64 + "!", "\\" * 5 + "u00f6", id="escaped umlauts"),
+        pytest.param("\\%5C" * 32 + "!", "%5C", id="plain and escaped backslashes"),
+        pytest.param("%25" * 43 + "!", "%25", id="escaped percent signs"),
+        pytest.param("%33" * 43 + "!", "%33", id="escaped digits"),
+        pytest.param("\\" * 128 + "!", "\\", id="backslashes"),
+        pytest.param('a!\\"%ö &' * 16, 'a!\\\\\\"%25%C3%B6+', id="everything"),
+    ],
+)
+def test_search_for_the_password_is_fast(password: str, part: str) -> None:
+    """The server knows the password, and could send what takes longest to compare.
+
+    If a text could be read in two ways, the time would double with each repetition,
+    and this would never end.
+    """
+    pattern = _secret_pattern(password)
+    text = part * (MAX_ERROR_SIZE // len(part))
+    started = perf_counter()
+    assert pattern.sub("***", text) == text
+    assert perf_counter() - started < 5
+
+
+def test_long_error_text_is_cut_before_the_search() -> None:
+    """The time of the search depends on its length."""
+    with pytest.raises(SelveError) as error:
+        parse_response(json.dumps({"XC_ERR": "x" * 500_000}))
+    assert len(str(error.value)) == MAX_ERROR_SIZE
+
+
+def test_error_that_cannot_be_written_as_text() -> None:
+    """It is an error like any other."""
+    detail: list[Any] = []
+    for _ in range(200_000):
+        detail = [detail]
+    assert str(_error_from({"msg": detail})) == "unknown error"

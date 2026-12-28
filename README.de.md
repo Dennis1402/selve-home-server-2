@@ -122,7 +122,7 @@ Wird die Position gemeldet oder berechnet, geht das Speichern nur, wenn der Roll
 ## Fehlersuche
 
 - **Gerät fehlt oder ist falsch erkannt:** Lade unter **Geräte & Dienste > SELVE Home Server 2 > Diagnose herunterladen** die Diagnosedatei und hänge sie an eine [Fehlermeldung](https://github.com/Dennis1402/selve-home-server-2/issues). Sie enthält die Rohdaten aller Geräte. Passwort, Netzwerkdaten und Gruppennamen sind geschwärzt, die Funkadressen durch Nummern ersetzt. Home Assistant selbst ergänzt allgemeine Angaben wie seine Version, die Zeitzone und die Liste deiner benutzerdefinierten Integrationen.
-- **Neue IP-Adresse:** Die Integration übernimmt sie, sobald Home Assistant sie per DHCP sieht und die alte Adresse nicht mehr antwortet. Sonst hilft **Neu konfigurieren**.
+- **Neue IP-Adresse:** Die Integration übernimmt sie, sobald Home Assistant sie per DHCP sieht, die alte Adresse nicht mehr antwortet und sich der Server an der neuen ohne Passwort ausweist. Sonst hilft **Neu konfigurieren**.
 - **Passwort geändert oder entfernt:** Lehnt der Home Server das gespeicherte Passwort ab, fragt Home Assistant nach dem neuen. Verlangt er keines mehr, entfernst du es über **Neu konfigurieren**.
 
 ## Entfernen

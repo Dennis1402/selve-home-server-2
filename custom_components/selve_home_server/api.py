@@ -32,6 +32,9 @@ _LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
 # A Home Server with many devices sends less than a tenth of this
 MAX_RESPONSE_SIZE = 1024 * 1024
+# An error text is searched for the password before it is shortened to MAX_TEXT. This is
+# enough for the text that is left, even if the server repeats the password many times.
+MAX_ERROR_SIZE = 16 * 1024
 MAX_PORT = 65535
 # The ids of devices and groups have two hexadecimal digits, so this is plenty, also
 # with tasks and devices of other systems. Each device gets about a dozen entities.
@@ -239,9 +242,15 @@ def _load_json(text: str) -> Any:
 
 
 def _error_from(detail: Any) -> SelveError:
-    text = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
-    # The client shortens it, after it has removed the password
-    message = clean_text(text, MAX_RESPONSE_SIZE)
+    text = detail
+    try:
+        if not isinstance(text, str):
+            text = json.dumps(text, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        # It could be read, but is nested too deeply to be written again
+        return SelveResponseError("unknown error")
+    # The client shortens it further, after it has removed the password
+    message = clean_text(text[:MAX_ERROR_SIZE], MAX_ERROR_SIZE)
     if any(hint in message.lower() for hint in _AUTH_HINTS):
         return SelveAuthError(message)
     if isinstance(detail, Mapping) and detail.get("code") == _REJECTED:
@@ -266,28 +275,50 @@ def _secret_pattern(secret: str) -> re.Pattern[str]:
 
     Each character can be plain, or escaped as in a URL or in JSON. Which ones are
     escaped differs between libraries, so a fixed list of forms would miss some.
+
+    A percent sign is an exception. If a text has any escapes of a URL, then it is
+    escaped as well. So there is one pattern for each case, and in neither of them a
+    text can be read in two ways. Otherwise, the time could double with each character.
     """
-    pattern = ""
-    # The ends of a text of the server are stripped
-    for char in re.sub(r"\\+", r"\\", secret.strip() or secret):
+    # The ends of a text of the server are stripped. Several backslashes in a row are
+    # one here, because each level of JSON doubles them.
+    text = re.sub(r"\\+", r"\\", secret.strip() or secret)
+    pattern = _secret_forms(text, is_percent_escaped=True)
+    if "%" in text:
+        pattern += f"|{_secret_forms(text, is_percent_escaped=False)}"
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _secret_forms(text: str, *, is_percent_escaped: bool) -> str:
+    """Return a pattern in which each character has only one way to match."""
+    pattern = previous = ""
+    for char in text:
         in_url = "".join(f"%{byte:02X}" for byte in char.encode(errors="replace"))
         if char == "\\":
-            # Several in a row are one here, because each level of JSON doubles them.
-            # The limits keep the search fast, whatever the server sends.
-            pattern += rf"(?:\\|{in_url}){{1,16}}"
-            continue
-        forms = {char, in_url}
-        if char == " ":
-            forms.add("+")
-        if not char.isprintable():
-            # See clean_text
-            forms.add(" ")
-        choices = [re.escape(form) for form in sorted(forms)]
-        in_json = json.dumps(char)[1:-1]
-        if in_json != char:
-            choices.append(re.escape(in_json).replace(r"\\", r"\\{1,4}"))
-        pattern += f"(?:{'|'.join(choices)})"
-    return re.compile(pattern, re.IGNORECASE)
+            # Next to a plain percent sign, the escaped form could also be the start of
+            # the characters that follow
+            choices = [r"\\", in_url] if is_percent_escaped else [r"\\"]
+            pattern += f"(?:{'|'.join(choices)}){{1,16}}"
+        elif char == "%":
+            pattern += in_url if is_percent_escaped else char
+        else:
+            forms = {char, in_url}
+            if char == " ":
+                forms.add("+")
+            if not char.isprintable():
+                # See clean_text
+                forms.add(" ")
+            in_json = json.dumps(char)[1:-1]
+            if previous == "\\":
+                # The one before has already matched all backslashes in a row
+                in_json = in_json.removeprefix("\\")
+            forms.add(in_json)
+            choices = [
+                re.escape(form).replace(r"\\", r"\\{1,4}") for form in sorted(forms)
+            ]
+            pattern += f"(?:{'|'.join(choices)})"
+        previous = char
+    return pattern
 
 
 class SelveClient:
@@ -300,11 +331,16 @@ class SelveClient:
     """
 
     def __init__(
-        self, session: aiohttp.ClientSession, host: str, password: str | None = None
+        self,
+        session: aiohttp.ClientSession,
+        host: str,
+        password: str | None = None,
+        timeout: aiohttp.ClientTimeout | None = None,
     ) -> None:
         """Set up the client."""
         self.host = normalize_host(host)
         self._session = session
+        self._timeout = timeout
         self._password = password or None
         self._secret = _secret_pattern(password) if password else None
         self._lock = PriorityLock()
@@ -456,7 +492,7 @@ class SelveClient:
             f"http://{self.host}/{path}",
             params=query,
             json=body,
-            timeout=REQUEST_TIMEOUT,
+            timeout=self._timeout or REQUEST_TIMEOUT,
             allow_redirects=False,
         ) as response:
             return response.status, await _async_read(response)

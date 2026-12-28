@@ -105,8 +105,12 @@ async def test_longest_list_of_devices(hass: HomeAssistant, gateway: Gateway) ->
         ("punycode", "utf-8"),
         ("undefined", "utf-8"),
         ("no-such-charset", "utf-8"),
+        ('"punycode"', "utf-8"),
         ("UTF-8", "utf-8"),
+        ("utf-8", "utf-8"),
+        ('"UTF-8"', "utf-8"),
         ("iso-8859-1", "iso-8859-1"),
+        ('"ISO-8859-1"', "iso-8859-1"),
     ],
 )
 async def test_charset_of_the_answer(

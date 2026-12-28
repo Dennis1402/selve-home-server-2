@@ -134,6 +134,8 @@ class Gateway:
         self.mode: str | None = None
         self.password: str | None = PASSWORD
         """Without one, the server does not ask for it."""
+        self.is_info_open = False
+        """Tell the identity to everyone, without the password."""
         self.passwords: list[str | None] = []
         """What was sent with each request."""
         self.reject_next = 0
@@ -208,7 +210,8 @@ class Gateway:
                 await response.write(b" " * 65536)
             return response
         self.passwords.append(request.query.get("auth"))
-        if self.password is not None and request.query.get("auth") != self.password:
+        is_open = self.password is None or (name == "info" and self.is_info_open)
+        if not is_open and request.query.get("auth") != self.password:
             return web.json_response({"XC_ERR": {"msg": "authentication failed"}})
         if self.mode == "echo":
             # An error that repeats the request and tries to forge a log line

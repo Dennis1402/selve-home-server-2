@@ -230,6 +230,11 @@ def clean_text(value: Any, limit: int = MAX_TEXT) -> str:
     return "".join(c if c.isprintable() else " " for c in text).strip()[:limit]
 
 
+def without_links(text: str) -> str:
+    """Return a text that a form, which knows Markdown, shows without links or tags."""
+    return re.sub(r"[\[\]<>`\\]|://|www\.", " ", text, flags=re.IGNORECASE)
+
+
 def is_usable_id(value: str) -> bool:
     """Return True if an id of the server may become part of a registry.
 

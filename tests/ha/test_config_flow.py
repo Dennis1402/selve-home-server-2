@@ -6,12 +6,14 @@ from collections.abc import Iterator
 from typing import Any
 from unittest.mock import patch
 
+from aiohttp import ClientTimeout, web
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.selve_home_server import discovery
 from custom_components.selve_home_server.const import DOMAIN
 from custom_components.selve_home_server.discovery import FoundGateway
+from custom_components.selve_home_server.models import MAX_TEXT
 from homeassistant.config_entries import SOURCE_DHCP, SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -20,7 +22,8 @@ from tests.gateway import MAC, PASSWORD, Gateway
 
 from .common import Setup
 
-SEARCH = "custom_components.selve_home_server.config_flow.async_find_gateways"
+CONFIG_FLOW = "custom_components.selve_home_server.config_flow"
+SEARCH = f"{CONFIG_FLOW}.async_find_gateways"
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +119,11 @@ async def test_dhcp_new_server(hass: HomeAssistant, gateway: Gateway) -> None:
 async def test_dhcp_new_address(
     hass: HomeAssistant, gateway: Gateway, setup: Setup
 ) -> None:
-    """A new address is taken over when the old one no longer answers."""
+    """A new address is taken over when the old one no longer answers.
+
+    The server has to identify itself first, and is asked without the password.
+    """
+    gateway.is_info_open = True
     entry = await setup(host="127.0.0.1:1")
     assert entry.state is ConfigEntryState.SETUP_RETRY
     result = await hass.config_entries.flow.async_init(
@@ -124,8 +131,85 @@ async def test_dhcp_new_address(
     )
     await hass.async_block_till_done()
     assert result["reason"] == "already_configured"
+    assert gateway.requests[0] == "info"
+    assert gateway.passwords[0] is None
     assert entry.data["host"] == gateway.host
     assert entry.state is ConfigEntryState.LOADED
+
+
+@pytest.mark.parametrize(
+    ("info", "mode"),
+    [
+        pytest.param({"mac": "40-66-7a-ff-ff-ff"}, None, id="another server"),
+        pytest.param({"mac": "", "sid": ""}, None, id="no id"),
+        pytest.param({"mac": "40-66-7a", "sid": ""}, None, id="half an id"),
+        pytest.param({"mac": ["40-66-7a-00-89-2c"] * 2}, None, id="malformed id"),
+        pytest.param({}, "auth", id="password needed"),
+        pytest.param({}, "redirect", id="redirect"),
+        pytest.param({}, "hang", id="timeout"),
+        pytest.param({}, "drop", id="connection error"),
+        pytest.param({}, "http_500", id="server error"),
+        pytest.param({}, "garbage", id="no server"),
+        pytest.param({}, "huge", id="endless answer"),
+    ],
+)
+async def test_dhcp_address_that_is_not_confirmed(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    info: dict[str, Any],
+    mode: str | None,
+) -> None:
+    """Anyone can forge a DHCP request, so the password does not go there."""
+    gateway.is_info_open = mode != "auth"
+    gateway.mode = mode
+    gateway.info.update(info)
+    entry = await setup(host="127.0.0.1:1")
+    with patch(f"{CONFIG_FLOW}.VERIFY_TIMEOUT", ClientTimeout(total=0.3)):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_DHCP}, data=dhcp(gateway.host)
+        )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    # The candidate was asked, but nothing else followed
+    assert set(gateway.requests) == {"info"}
+    assert PASSWORD not in gateway.passwords
+    assert entry.data == {"host": "127.0.0.1:1", "password": PASSWORD}
+
+
+async def test_unexpected_error_does_not_leak_the_password(
+    hass: HomeAssistant, gateway: Gateway, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The text of an error can contain the URL, and with it the password."""
+    form = await start(hass)
+    error = RuntimeError(f"http://{gateway.host}/info?auth={PASSWORD}")
+    with patch(f"{CONFIG_FLOW}.SelveClient.async_get_info", side_effect=error):
+        result = await enter(hass, form, host=gateway.host, password=PASSWORD)
+    assert result["errors"] == {"base": "unknown"}
+    assert "Unexpected error while connecting: RuntimeError" in caplog.text
+    assert PASSWORD not in caplog.text
+    assert "/info?auth=" not in caplog.text
+
+
+async def test_error_text_of_the_server_in_the_form(
+    hass: HomeAssistant, gateway: Gateway
+) -> None:
+    """The form knows Markdown, but the server cannot place a link in it."""
+
+    async def answer(name: str, request: web.Request) -> web.Response:
+        text = "[Click](http://evil.example) <a> www.evil.example\n" + "x" * 5000
+        return web.json_response({"XC_ERR": text})
+
+    gateway._result = answer  # type: ignore[method-assign]
+    form = await start(hass)
+    result = await enter(hass, form, host=gateway.host, password=PASSWORD)
+    assert result["errors"] == {"base": "unexpected_answer"}
+    shown = result["description_placeholders"]["error"]
+    assert "Click" in shown
+    assert len(shown) <= MAX_TEXT
+    for part in ("[", "]", "<", "://", "www.", "\n"):
+        assert part not in shown
 
 
 async def test_new_password(
