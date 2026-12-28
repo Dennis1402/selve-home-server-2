@@ -32,6 +32,7 @@ from .api import (
     SelveRejectedError,
     SelveResponseError,
     SelveSupersededError,
+    SelveTimeoutError,
 )
 from .const import (
     BUSY_HOLD,
@@ -112,6 +113,12 @@ REPLACING = frozenset(
 # These are dropped if a replacing command follows while they wait. The others, such as
 # the automatic mode, have nothing to do with the movement.
 REPLACEABLE = REPLACING | NOT_REPEATABLE
+
+# A commeo motor gets one of these again if there was no answer. A tester of firmware
+# 1.14.1 saw that the motor does not start later in that case (issue 4). If it got the
+# command after all, the second one changes nothing. The reported state is no help here,
+# because it can be wrong after such a timeout.
+REPEATED_AFTER_TIMEOUT = REPLACING - {CMD_ON, CMD_OFF}
 
 # Each of these has its own translated messages, because Home Assistant cannot translate
 # a word inside of a message
@@ -1122,7 +1129,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         *,
         is_timed: bool = False,
     ) -> float:
-        """Send a command, and repeat it once if a busy server rejects it.
+        """Send a command, and repeat it once if a busy server rejects or loses it.
 
         Return the seconds from the sending, which the queue can delay, to the answer.
 
@@ -1160,6 +1167,11 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             # others still need it. And one that says the same is no reason to fail.
             return len(newer) == len(keys) and set(newer) != {(command, value)}
 
+        def is_outdated() -> bool:
+            """Return True if a repetition would undo a newer command."""
+            # If a device has vanished meanwhile, nothing is noted for it anymore
+            return any(latest.get(key) != this_command for key in keys)
+
         async def send() -> float:
             """Send it, and let planned stops know, unless it fails."""
             before: list[dict[str, int]] = []
@@ -1191,8 +1203,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if not device.has_feedback or command in NOT_REPEATABLE:
                 raise
             await asyncio.sleep(REPEAT_DELAY)
-            # If a device has vanished meanwhile, nothing is noted for it anymore
-            if any(latest.get(key) != this_command for key in keys):
+            if is_outdated():
                 # The repetition would undo a newer command
                 if is_superseded():
                     raise SelveSupersededError(
@@ -1202,6 +1213,20 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             # Not the key, because it contains the radio address
             _LOGGER.debug(
                 "The server rejected %s for device %r, so it is sent once more",
+                command,
+                device.sid,
+            )
+        except SelveTimeoutError:
+            # Without a pause, because this has already taken long
+            if (
+                not device.has_feedback
+                or command not in REPEATED_AFTER_TIMEOUT
+                or is_outdated()
+            ):
+                raise
+            _LOGGER.debug(
+                "The server did not answer %s for device %r in time, so it is sent "
+                "once more",
                 command,
                 device.sid,
             )

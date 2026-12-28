@@ -85,6 +85,10 @@ class SelveConnectionError(SelveError):
         self.outcome_unknown = outcome_unknown
 
 
+class SelveTimeoutError(SelveConnectionError):
+    """A request was sent once, and its answer did not arrive in time."""
+
+
 class SelveAuthError(SelveError):
     """The Home Server rejects the password."""
 
@@ -536,9 +540,10 @@ class SelveClient:
             # If a newer command waits, the repetition would only hold it up
             is_obsolete = is_superseded is not None and is_superseded()
             if is_obsolete or not (repeat and _was_dropped(err)):
-                raise SelveConnectionError(
-                    type(err).__name__, outcome_unknown=not _never_sent(err)
-                ) from None
+                was_sent = not _never_sent(err)
+                is_timeout = was_sent and isinstance(err, TimeoutError)
+                error = SelveTimeoutError if is_timeout else SelveConnectionError
+                raise error(type(err).__name__, outcome_unknown=was_sent) from None
         if on_send is not None:
             on_send()
         try:
