@@ -34,6 +34,10 @@ SLOW_ANSWER: Final = 3.0
 BUSY_SCAN_INTERVAL: Final = timedelta(seconds=10)
 # Seconds a slow or missing answer keeps the server busy, even if the next one is fast
 BUSY_HOLD: Final = 30.0
+# The server can accept a command for a commeo motor, and still report the old state for
+# a moment (issue 4). In states that are requested within this many seconds after the
+# answer, the movement that was sent counts.
+REPORT_DELAY: Final = 3.0
 # Seconds before a commeo command that was rejected is sent once more
 REPEAT_DELAY: Final = 2.0
 # The planned stop of an iveo motor is sent earlier by the time that the server took to

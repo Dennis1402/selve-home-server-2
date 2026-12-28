@@ -68,6 +68,7 @@ from .const import (
     MAX_RETRY_INTERVAL,
     MAX_UPDATE_DELAY,
     REPEAT_DELAY,
+    REPORT_DELAY,
     SLOW_ANSWER,
     STOP_MARGIN,
     STOP_WINDOW,
@@ -155,6 +156,19 @@ class AddedDevice:
     values: frozenset[str] = frozenset()
     """Names of the sensor values that were known by then."""
     unique_ids: set[str | None] = field(default_factory=set)
+
+
+@dataclass(frozen=True, slots=True)
+class Expectation:
+    """What a command has changed, as long as an update may not know it yet."""
+
+    number: int
+    key: str
+    values: Mapping[str, Any]
+    reported: SelveDevice | None
+    """What the server had reported by then."""
+    late_until: float
+    """Until this moment, the server may still report the same as before."""
 
 
 class Motor(Protocol):
@@ -274,6 +288,27 @@ def _with_expected(device: SelveDevice, expected: Mapping[str, Any]) -> SelveDev
     )
 
 
+def _is_reported_late(expectation: Expectation, device: SelveDevice | None) -> bool:
+    """Return True if a commeo motor reports exactly the same as before a movement.
+
+    Not if it is already at that end, because then it does not move at all.
+    """
+    old = expectation.reported
+    if (
+        old is None
+        or device is None
+        or not device.has_feedback
+        or "run_state" not in expectation.values
+        or (device.run_state, device.position) != (old.run_state, old.position)
+    ):
+        return False
+    run_state = _with_expected(device, expectation.values).run_state
+    return (run_state, device.position) not in (
+        (RunState.MOVING_UP, 0),
+        (RunState.MOVING_DOWN, 100),
+    )
+
+
 class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     """Fetch all devices with one request and send commands."""
 
@@ -330,10 +365,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._timed_moves: dict[str, int] = {}
         # How many movements of a motor still wait or are on their way
         self._open_movements: Counter[str] = Counter()
-        # What commands have changed, as long as an update may not know it yet
-        self._expectations: list[tuple[int, str, Mapping[str, Any]]] = []
-        # The number at which the last states were requested
+        self._expectations: list[Expectation] = []
+        # The devices of the last update, without what was expected
+        self._reported: dict[str, SelveDevice] = {}
+        # The number and the time at which the last states were requested
         self._states_requested = 0
+        self._states_requested_at = 0.0
         # The ID and the time of each planned stop
         self._planned_stops: dict[str, tuple[int, float]] = {}
         self._stop_is_over = asyncio.Event()
@@ -498,7 +535,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         def on_send() -> None:
             """Start to count only now, because commands go first."""
             nonlocal sent
-            sent = monotonic()
+            sent = self._states_requested_at = monotonic()
             self._states_requested = next(self._numbers)
 
         try:
@@ -534,16 +571,24 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
 
         An update goes on after that, for example with the names of new devices. In
         the meantime, a command can get its turn. Then the states are older than it.
+
+        The server can also be late itself. Without this, a cover would seem to stand
+        still again for a moment, right after it has started.
         """
         self._expectations = [
             expectation
             for expectation in self._expectations
-            if expectation[0] > self._states_requested
+            if expectation.number > self._states_requested
+            or (
+                self._states_requested_at < expectation.late_until
+                and _is_reported_late(expectation, devices.get(expectation.key))
+            )
         ]
+        self._reported = devices
         changed = dict(devices)
-        for _, key, expected in self._expectations:
-            if key in changed:
-                changed[key] = _with_expected(changed[key], expected)
+        for expectation in self._expectations:
+            if (device := changed.get(expectation.key)) is not None:
+                changed[expectation.key] = _with_expected(device, expectation.values)
         return changed
 
     def _prune(self) -> None:
@@ -988,7 +1033,13 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                     if target.key in devices
                 }
                 number = next(self._numbers)
-                self._expectations += [(number, key, expected) for key in changed]
+                late_until = monotonic() + REPORT_DELAY
+                self._expectations += [
+                    Expectation(
+                        number, key, expected, self._reported.get(key), late_until
+                    )
+                    for key in changed
+                ]
                 self.data = replace(self.data, devices={**devices, **changed})
                 self.async_update_listeners()
         return answer_time
