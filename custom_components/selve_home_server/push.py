@@ -156,12 +156,18 @@ class ChangeListener:
             await self._coordinator.async_refresh()
 
     async def async_start(self) -> None:
-        """Open the ports. Those that are not available stay closed."""
+        """Open the ports. Those that fail now are opened again later."""
         try:
             if not await self._async_resolve():
-                return
-            for port in PORTS:
-                await self._async_open(port)
+                self._lost.update(PORTS)
+            else:
+                for port in PORTS:
+                    if not await self._async_open(port):
+                        self._lost.add(port)
+            if self._lost and not self._is_stopped:
+                self._task = self._hass.async_create_background_task(
+                    self._async_reconnect(), f"{DOMAIN} change notices"
+                )
         except asyncio.CancelledError:
             # The caller never gets the chance to stop it
             self.async_stop()

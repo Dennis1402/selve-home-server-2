@@ -32,6 +32,8 @@ GATEWAY_INFO_INTERVAL: Final = 300.0
 # example because many motors move. Then it is asked less often.
 SLOW_ANSWER: Final = 3.0
 BUSY_SCAN_INTERVAL: Final = timedelta(seconds=10)
+# Seconds a slow or missing answer keeps the server busy, even if the next one is fast
+BUSY_HOLD: Final = 30.0
 # Seconds before a commeo command that was rejected is sent once more
 REPEAT_DELAY: Final = 2.0
 # The planned stop of an iveo motor is sent earlier by the time that the server took to

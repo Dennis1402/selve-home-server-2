@@ -34,6 +34,7 @@ from .api import (
     SelveSupersededError,
 )
 from .const import (
+    BUSY_HOLD,
     BUSY_SCAN_INTERVAL,
     CMD_AUTOMATIC,
     CMD_DOWN,
@@ -371,6 +372,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_domain=DOMAIN, translation_key="invalid_auth"
             ) from err
         except SelveConnectionError as err:
+            # Another server may have the address by the time this one answers again
+            self._info_expires = 0.0
             if self._is_short_gap(err):
                 return self.data
             self._slow_down()
@@ -380,6 +383,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 translation_placeholders={"error": str(err)},
             ) from err
         except SelveError as err:
+            self._info_expires = 0.0
             if self._is_short_gap(err):
                 return self.data
             self._slow_down()
@@ -452,6 +456,19 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         """Return True for a while after an answer that took long."""
         return monotonic() < self._busy_until
 
+    def _note_answer(self, seconds: float) -> None:
+        """Keep the server busy for a while after a slow answer.
+
+        A fast answer in between does not end that, because a busy server can still
+        answer one request quickly.
+        """
+        if seconds > SLOW_ANSWER:
+            self._note_busy()
+
+    def _note_busy(self) -> None:
+        """Ask less often for a while, because the server is busy or did not answer."""
+        self._busy_until = max(self._busy_until, monotonic() + BUSY_HOLD)
+
     @property
     def consecutive_failures(self) -> int:
         """Return how often in a row an update has failed, without short gaps."""
@@ -475,11 +492,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         try:
             states = await self.client.async_get_states(on_send)
         finally:
-            now = monotonic()
-            is_slow = sent is not None and now - sent > SLOW_ANSWER
-            self._busy_until = (
-                now + BUSY_SCAN_INTERVAL.total_seconds() if is_slow else 0.0
-            )
+            if sent is not None:
+                self._note_answer(monotonic() - sent)
         if not states and self.data is not None and self.data.devices:
             # More likely that it has just started than that nothing is left
             raise SelveResponseError("the device list is empty")
@@ -620,7 +634,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
     def _check_identity(self, info: GatewayInfo) -> None:
         """Refuse another server, which may have got the address of this one."""
         expected = self.config_entry.unique_id
-        if info.mac and expected and ":" in expected and info.mac != expected:
+        if expected and info.unique_id != expected:
             self._slow_down()
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -1101,24 +1115,12 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
                 await self.client.async_send_command(
                     device.sid, command, value, is_superseded, on_send
                 )
-            except SelveError:
-                # The motor is still on its old way. A planned stop that waits behind
-                # this command asks only after this.
-                self._restore_sent(before)
+            except (SelveError, asyncio.CancelledError) as err:
+                self._async_note_failure(device, targets, before, is_timed, err)
                 raise
-            except asyncio.CancelledError:
-                if before:
-                    # Nobody knows if it has arrived. If a planned stop already waits
-                    # behind it, a motor that stands still is better than one that
-                    # goes on to its end.
-                    self._restore_sent(before[:1])
-                    if is_timed:
-                        # The end of Home Assistant also cancels its scripts. Then a
-                        # stop waits behind this, and has to know that it is needed.
-                        self._timed_moves[device.key] = self._latest_sent[device.key]
-                    self._async_lose_track(targets)
-                raise
-            return monotonic() - sent
+            answer = monotonic() - sent
+            self._note_answer(answer)
+            return answer
 
         try:
             return await send()
@@ -1159,6 +1161,48 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         notes = (self._latest_sent, self._latest_attempts)
         for note, old in zip(notes, before, strict=False):
             note.update(old)
+
+    @callback
+    def _async_note_failure(
+        self,
+        device: SelveDevice,
+        targets: list[SelveDevice],
+        before: list[dict[str, int]],
+        is_timed: bool,
+        err: BaseException,
+    ) -> None:
+        """Take back a command that failed, unless the server may have got it."""
+        unknown = isinstance(err, asyncio.CancelledError) or (
+            isinstance(err, SelveConnectionError) and err.outcome_unknown
+        )
+        if before and unknown:
+            self._async_note_unknown(device, targets, before, is_timed)
+            if isinstance(err, SelveConnectionError):
+                self._note_busy()
+            return
+        # The motor is still on its old way. A planned stop that waits behind this
+        # command asks only after this.
+        self._restore_sent(before)
+
+    @callback
+    def _async_note_unknown(
+        self,
+        device: SelveDevice,
+        targets: list[SelveDevice],
+        before: list[dict[str, int]],
+        is_timed: bool,
+    ) -> None:
+        """Note that a command may have arrived, although nobody knows.
+
+        If a planned stop already waits behind it, a motor that stands still is better
+        than one that goes on to its end.
+        """
+        self._restore_sent(before[:1])
+        if is_timed:
+            # The end of Home Assistant also cancels its scripts. Then a stop waits
+            # behind this, and has to know that it is needed.
+            self._timed_moves[device.key] = self._latest_sent[device.key]
+        self._async_lose_track(targets)
 
     @callback
     def _async_lose_track(self, targets: list[SelveDevice]) -> None:
@@ -1226,6 +1270,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         for member in self.members_of(group):
             if (motor := self.motors.get(member.key)) is not None:
                 motor.async_group_moved(run_state)
+            elif self.manages_positions(member):
+                self._async_follow_without_cover(member, run_state)
 
     @callback
     def async_group_moved_to(self, group: SelveDevice, position: int) -> None:
@@ -1233,6 +1279,28 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         for member in self.members_of(group):
             if (motor := self.motors.get(member.key)) is not None:
                 motor.async_group_moved_to(position)
+            elif self.manages_positions(member):
+                target = self.convert_position(position, member.is_awning)
+                self.estimator(member.key).set_position(target)
+                self.async_store_travel(member.key, position=target)
+
+    @callback
+    def _async_follow_without_cover(
+        self, member: SelveDevice, run_state: RunState
+    ) -> None:
+        """Keep the position of a member whose cover is disabled.
+
+        Nobody follows its movement. A run to an end is known once it is there, and a
+        stop on the way leaves the position unknown.
+        """
+        if not run_state:
+            self.estimator(member.key).set_position(None)
+            self.async_store_travel(member.key, position=None)
+            return
+        opening = (run_state is RunState.MOVING_UP) != member.is_awning
+        position = 100.0 if opening else 0.0
+        self.estimator(member.key).set_position(position)
+        self.async_store_travel(member.key, position=position)
 
     @callback
     def async_discard_estimate(self, key: str) -> None:
