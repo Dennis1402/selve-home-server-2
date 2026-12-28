@@ -13,6 +13,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.selve_home_server.api import SelveRejectedError
+from custom_components.selve_home_server.const import CONF_IGNORE_POSITION
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -449,6 +450,50 @@ async def test_motor_that_stops_at_once(
         await refresh(hass, entry)
     assert state_of(hass, cover).state == "open"
     assert position_of(hass, cover) == 97
+
+
+@pytest.mark.parametrize(
+    ("key", "position"),
+    [("cm_00000070", 70), ("cm_0000006e", 0), ("group_cm_00000002", 50)],
+)
+async def test_move_to_the_current_position(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    position: int,
+) -> None:
+    """Nothing moves, so no movement is shown, not even for a moment."""
+    entry = await setup()
+    gateway.devices["01"]["states"]["position"] = "50"
+    gateway.devices["03"]["states"]["position"] = "50" if "group" in key else "100"
+    await refresh(hass, entry)
+    cover = entity_id("cover", key)
+    before = state_of(hass, cover).state
+    gateway.report_late()
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.set_cover_position", cover, position=position)
+        assert state_of(hass, cover).state == before
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == before
+    assert position_of(hass, cover) == position
+
+
+@pytest.mark.parametrize("key", ["cm_0000006e", "group_cm_00000002"])
+async def test_ignored_position_is_not_held(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+) -> None:
+    """Without the reported position, nobody knows if the motor is already there."""
+    entry = await setup(options={CONF_IGNORE_POSITION: True})
+    cover = entity_id("cover", key)
+    gateway.report_late()
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        await refresh(hass, entry)
+    states = entry.runtime_data.data.devices
+    assert not states["cm_0000006d"].run_state
+    assert not states["cm_0000006e"].run_state
 
 
 async def test_motor_that_is_already_there(

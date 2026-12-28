@@ -4,7 +4,7 @@ The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list 
 
 ## 1.8.2
 
-- If a commeo cover or group has just started or stopped, it no longer shows its old state again for a moment. The Home Server can accept a command and still report the old state right afterwards. For iveo, nothing changes.
+- If a commeo cover or group has just started, it no longer shows its old state again for a moment. The Home Server can accept a command and still report the old state right afterwards. After a stop, this can still happen if the reported position has changed in the meantime. For iveo, nothing changes.
 
 ## 1.8.1
 
