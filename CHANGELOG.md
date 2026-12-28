@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.2
+
+- If a commeo cover or group has just started, it no longer shows its old state again for a moment. The Home Server can accept a command and still report the old state right afterwards. After a stop, this can still happen if the reported position has changed in the meantime. For iveo, nothing changes.
+
 ## 1.8.1
 
 - If the Home Server does not answer a command in time, the command may still have reached the motor. A connection that could not be built in time does not count, because then nothing was sent. An iveo cover that was sent to a position such as 50 % is then stopped, and its position is unknown until the next full run. Before, it could go on to its end.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from copy import deepcopy
 import textwrap
 from time import monotonic
 from typing import Any
@@ -147,6 +148,8 @@ class Gateway:
         """Seconds until a request is carried out."""
         self.answer_delay = 0.0
         """Seconds from then until the answer."""
+        self.old_states: list[Any] | None = None
+        """Report these, as if no movement was noticed yet, see issue 4."""
         self.requests: list[str] = []
         self.commands: list[tuple[str, str, int | None]] = []
         self.command_times: list[float] = []
@@ -225,7 +228,7 @@ class Gateway:
         if name == "info":
             result = self.info
         elif name == "GetStates":
-            result = list(self.devices.values())
+            result = self.old_states or list(self.devices.values())
             if self.new_format:
                 result = [_new_format(device) for device in result]
         elif name == "GetConfig":
@@ -279,6 +282,10 @@ class Gateway:
                     continue
                 states["run_state"] = "1" if target < int(states["position"]) else "2"
                 states["target"] = str(target)
+
+    def report_late(self) -> None:
+        """Accept commands from now on, but report nothing new."""
+        self.old_states = deepcopy(list(self.devices.values()))
 
     def arrive(self) -> None:
         """Let all commeo motors reach their target."""

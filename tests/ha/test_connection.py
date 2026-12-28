@@ -13,6 +13,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.selve_home_server.api import SelveRejectedError
+from custom_components.selve_home_server.const import CONF_IGNORE_POSITION
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -367,6 +368,143 @@ async def test_expected_state_does_not_replace_fetched_state(
     with patch.object(coordinator, "async_request_refresh", refresh_at_once):
         await call(hass, "cover.close_cover", cover)
     assert seen == ["closing"]
+    assert state_of(hass, cover).state == "closed"
+
+
+@pytest.mark.parametrize("key", ["cm_0000006d", "group_cm_00000002"])
+async def test_movement_that_is_reported_late(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+) -> None:
+    """The server accepts a command, and still reports the old state for a moment."""
+    entry = await setup()
+    cover = entity_id("cover", key)
+    gateway.report_late()
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        await refresh(hass, entry)
+        assert state_of(hass, cover).state == "closing"
+        gateway.old_states = None
+        await refresh(hass, entry)
+        assert state_of(hass, cover).state == "closing"
+        gateway.arrive()
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == "closed"
+
+
+async def test_stop_that_is_reported_late(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The same applies to a cover that is stopped on its way."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        await refresh(hass, entry)
+        gateway.report_late()
+        await call(hass, "cover.stop_cover", cover)
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+
+
+async def test_two_commands_that_are_reported_late(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """The last command counts, although the first one was not reported either."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_00000070")
+    gateway.report_late()
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        await call(hass, "cover.open_cover", cover)
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == "opening"
+
+
+async def test_movement_that_is_never_reported(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """After a while, the server is right, for example if the command got lost."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    gateway.report_late()
+    with (
+        patch("custom_components.selve_home_server.coordinator.REPORT_DELAY", 0.1),
+        patch.object(entry.runtime_data, "async_request_refresh"),
+    ):
+        await call(hass, "cover.close_cover", cover)
+        await asyncio.sleep(0.15)
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+    assert entry.runtime_data._expectations == []
+
+
+async def test_motor_that_stops_at_once(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """A new position is no old report, so it is shown right away."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006d")
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        gateway.devices["01"]["states"].update(run_state="0", position="3")
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == "open"
+    assert position_of(hass, cover) == 97
+
+
+@pytest.mark.parametrize(
+    ("key", "position"),
+    [("cm_00000070", 70), ("cm_0000006e", 0), ("group_cm_00000002", 50)],
+)
+async def test_move_to_the_current_position(  # noqa: PLR0917
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    key: str,
+    position: int,
+) -> None:
+    """Nothing moves, so no movement is shown, not even for a moment."""
+    entry = await setup()
+    gateway.devices["01"]["states"]["position"] = "50"
+    gateway.devices["03"]["states"]["position"] = "50" if "group" in key else "100"
+    await refresh(hass, entry)
+    cover = entity_id("cover", key)
+    before = state_of(hass, cover).state
+    gateway.report_late()
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.set_cover_position", cover, position=position)
+        assert state_of(hass, cover).state == before
+        await refresh(hass, entry)
+    assert state_of(hass, cover).state == before
+    assert position_of(hass, cover) == position
+
+
+@pytest.mark.parametrize("key", ["cm_0000006e", "group_cm_00000002"])
+async def test_ignored_position_is_not_held(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find, key: str
+) -> None:
+    """Without the reported position, nobody knows if the motor is already there."""
+    entry = await setup(options={CONF_IGNORE_POSITION: True})
+    cover = entity_id("cover", key)
+    gateway.report_late()
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        await refresh(hass, entry)
+    states = entry.runtime_data.data.devices
+    assert not states["cm_0000006d"].run_state
+    assert not states["cm_0000006e"].run_state
+
+
+async def test_motor_that_is_already_there(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """It does not move, so there is nothing to wait for."""
+    entry = await setup()
+    cover = entity_id("cover", "cm_0000006e")
+    with patch.object(entry.runtime_data, "async_request_refresh"):
+        await call(hass, "cover.close_cover", cover)
+        await refresh(hass, entry)
     assert state_of(hass, cover).state == "closed"
 
 
