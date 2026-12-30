@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import traceback
 from typing import Any
 from unittest.mock import patch
 
 import aiohttp
+from aiohttp import web
 import pytest
 
 from custom_components.selve_home_server.api import (
@@ -22,6 +24,8 @@ from custom_components.selve_home_server.api import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from tests.gateway import PASSWORD, Gateway
+
+API = "custom_components.selve_home_server.api"
 
 
 @pytest.fixture
@@ -52,6 +56,55 @@ async def test_misbehaving_server(
     text = "".join(traceback.format_exception(caught.value))
     assert PASSWORD not in text
     assert "auth=geheim" not in text
+
+
+@pytest.mark.parametrize(
+    "filler", ["", '{"type": "CM"}, ' * 1000], ids=["short", "long"]
+)
+async def test_outline_of_an_answer_that_is_not_json(
+    gateway: Gateway,
+    client: SelveClient,
+    caplog: pytest.LogCaptureFixture,
+    filler: str,
+) -> None:
+    """The debug log shows what is wrong with it, but nothing private (issue 4)."""
+    text = (
+        f'{{"XC_SUC": [{filler}{{"type": "CM", "adr": "00AB12CD", "name": "Küche Tom", '
+        f'"ip": "192.168.1.5", "msg": "{PASSWORD}", "state": {{"position": , "run'
+    )
+
+    async def answer(name: str, request: web.Request) -> web.Response:
+        return web.Response(text=text)
+
+    gateway._result = answer  # type: ignore[method-assign]
+    caplog.set_level(logging.DEBUG, API)
+    with pytest.raises(SelveResponseError, match="the answer is not valid JSON"):
+        await client.async_get_states()
+    log = "".join(r.message for r in caplog.records if r.name == API)
+    assert f"at character {text.index(', "run')} of {len(text)}" in log
+    assert '{"XC_SUC": [{"type": "CM"' in log
+    assert '"state": {"position": , "' in log
+    for private in ("00AB12CD", "AB12", "Küche", "Tom", "192", "168", PASSWORD):
+        assert private not in log
+
+
+async def test_outline_hides_a_password_of_known_words(
+    hass: HomeAssistant, gateway: Gateway, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A password can consist of words that the outline would show otherwise."""
+
+    async def answer(name: str, request: web.Request) -> web.Response:
+        return web.Response(text="<html>state-error\nforged</html>")
+
+    gateway._result = answer  # type: ignore[method-assign]
+    gateway.password = "state-error"
+    client = SelveClient(async_get_clientsession(hass), gateway.host, "state-error")
+    caplog.set_level(logging.DEBUG, API)
+    with pytest.raises(SelveResponseError):
+        await client.async_get_states()
+    log = "".join(r.message for r in caplog.records if r.name == API)
+    assert r"<html>xxxxxxxxxxx\nxxxxxx</html>" in log
+    assert "state-error" not in log
 
 
 async def test_redirect_is_not_followed(gateway: Gateway, client: SelveClient) -> None:
