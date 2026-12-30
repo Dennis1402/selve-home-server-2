@@ -60,6 +60,18 @@ _ERROR = "XC_ERR"
 # Firmware 1.14.1 sends this when it gets several commands in a row (issue 4)
 _REJECTED = "010000"
 _AUTH_HINTS = ("auth", "password", "passwort", "access denied", "unauthorized")
+# How much of an answer that is not valid JSON goes into the debug log
+_OUTLINE_SIZE = 200
+# Only these words of it are shown. They belong to the format, or to an error page.
+_OUTLINE_WORDS = frozenset(
+    {
+        *(_SUCCESS, _ERROR, "XC_FNC", "CM", "IV", "SGROUP", "EVENT", "GROUP"),
+        *("type", "sid", "adr", "cid", "sys", "name", "group", "deviceType", "eType"),
+        *("state", "states", "position", "run_state", "current", "target", "flags"),
+        *("timeout", "code", "msg", "true", "false", "null"),
+        *("html", "head", "title", "body", "HTTP", "Error", "error", "Not", "Found"),
+    }
+)
 # The backslash that starts an escape in JSON. Each level of JSON doubles it.
 _ESCAPE = r"\\{1,4}"
 
@@ -257,6 +269,19 @@ def _load_json(text: str) -> Any:
         return json.loads(text)
     except (ValueError, RecursionError) as err:
         raise SelveResponseError("the answer is not valid JSON") from err
+
+
+def _hide_values(text: str) -> str:
+    """Replace letters and digits that could be private. The length stays the same."""
+
+    def hide(match: re.Match[str]) -> str:
+        word = match[0]
+        if word in _OUTLINE_WORDS:
+            return word
+        return "".join("0" if char in "0123456789" else "x" for char in word)
+
+    # U+FFFD stands for bytes that are no text, which is worth knowing
+    return re.sub(r"\w+|[^\x00-\x7f\ufffd]", hide, text)
 
 
 def _error_from(detail: Any) -> SelveError:
@@ -515,6 +540,8 @@ class SelveClient:
         try:
             return parse_response(text)
         except SelveError as err:
+            if isinstance(err.__cause__, json.JSONDecodeError):
+                self._log_outline(err.__cause__)
             # The server could repeat the request, and with it the password or the
             # radio address. People post these texts in public issues.
             message = self._redact(str(err))
@@ -571,6 +598,29 @@ class SelveClient:
             allow_redirects=False,
         ) as response:
             return response.status, await _async_read(response)
+
+    def _log_outline(self, err: json.JSONDecodeError) -> None:
+        """Show how an answer that is not valid JSON looks, without its values."""
+        if not _LOGGER.isEnabledFor(logging.DEBUG):
+            return
+        half = _OUTLINE_SIZE // 2
+        _LOGGER.debug(
+            "The answer is not valid JSON at character %d of %d. It starts with %r. "
+            "Around that place, it is %r. Values are replaced by x and 0",
+            err.pos,
+            len(err.doc),
+            self._outline(err.doc, 0, _OUTLINE_SIZE),
+            self._outline(err.doc, max(0, err.pos - half), err.pos + half),
+        )
+
+    def _outline(self, text: str, start: int, end: int) -> str:
+        """Return a part of an answer without its values."""
+        # With some text around it, so that no password or word is cut in two
+        first = max(0, start - MAX_ERROR_SIZE)
+        part = text[first : end + MAX_ERROR_SIZE]
+        if self._secret is not None:
+            part = self._secret.sub(lambda match: "x" * len(match[0]), part)
+        return _hide_values(part)[start - first : end - first]
 
     def _redact(self, message: str) -> str:
         """Remove the password, also in the forms that a URL or JSON gives it."""

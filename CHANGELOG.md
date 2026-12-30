@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.4
+
+- If the Home Server sends an answer that is not valid JSON, the debug log now shows how it looks: its length, its beginning and the place that is wrong. Names, addresses, numbers and the password are replaced by "x" and "0". Nothing else changes.
+
 ## 1.8.3
 
 - If the Home Server does not answer in time, a commeo cover or group now gets its movement or stop once more. Before, the command could be lost, and the cover did not move. If the second attempt fails too, the error message appears up to 10 seconds later than before, or 20 seconds if an update is in between. Commands for iveo, switches, single steps and saving a position are still sent only once.
