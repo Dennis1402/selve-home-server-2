@@ -58,15 +58,16 @@ async def async_setup_entry(
 
 
 class _AssumedState(ExtraStoredData):
-    """The last state that Home Assistant told an iveo switch."""
+    """The last known state of an iveo switch, and what the server reported."""
 
-    def __init__(self, is_on: bool) -> None:
+    def __init__(self, is_on: bool, reported_on: bool | None) -> None:
         """Remember the state."""
         self._is_on = is_on
+        self._reported_on = reported_on
 
-    def as_dict(self) -> dict[str, bool]:
+    def as_dict(self) -> dict[str, bool | None]:
         """Return the state for the storage."""
-        return {"assumed_on": self._is_on}
+        return {"assumed_on": self._is_on, "reported_on": self._reported_on}
 
 
 class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
@@ -88,26 +89,24 @@ class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
             )
 
     async def async_added_to_hass(self) -> None:
-        """Restore the last state of an iveo switch, which nobody else knows."""
+        """Restore the last state of an iveo switch."""
         await super().async_added_to_hass()
-        if self.device.has_feedback or self.device_key in self._assumed:
+        if self.device.has_feedback:
             return
-        restored = await self._async_restored_state()
-        if restored is not None:
-            self._assumed[self.device_key] = restored
-            # A group that was added earlier shows it as well
-            self.coordinator.async_update_listeners()
-
-    async def _async_restored_state(self) -> bool | None:
-        """Return the state from the previous run, even if it was unavailable."""
-        if (extra := await self.async_get_last_extra_data()) is not None:
-            value = extra.as_dict().get("assumed_on")
-            if isinstance(value, bool):
-                return value
-        last = await self.async_get_last_state()
-        if last is not None and last.state in (STATE_ON, STATE_OFF):
-            return last.state == STATE_ON
-        return None
+        extra = await self.async_get_last_extra_data()
+        stored = extra.as_dict() if extra is not None else {}
+        is_on, reported_on = stored.get("assumed_on"), stored.get("reported_on")
+        if not isinstance(is_on, bool):
+            # Saved by an older version
+            last = await self.async_get_last_state()
+            if last is None or last.state not in (STATE_ON, STATE_OFF):
+                return
+            is_on = last.state == STATE_ON
+        self.coordinator.async_restore_switch(
+            self.device_key,
+            is_on,
+            reported_on if isinstance(reported_on, bool) else None,
+        )
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData | None:
@@ -116,7 +115,9 @@ class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
             return None
         if (assumed := self._assumed.get(self.device_key)) is None:
             return None
-        return _AssumedState(assumed)
+        return _AssumedState(
+            assumed, self.coordinator.reported_switches.get(self.device_key)
+        )
 
     @property
     def _assumed(self) -> dict[str, bool]:
@@ -152,9 +153,8 @@ class SelveSwitch(SelveEntity, SwitchEntity, RestoreEntity):
             self.async_write_ha_state()
             return
         members = self.coordinator.members_of(device) if device.is_group else []
-        self._assumed.update(dict.fromkeys((d.key for d in (device, *members)), is_on))
         # A group shows the state of its members, and the other way round
-        self.coordinator.async_update_listeners()
+        self.coordinator.async_note_switched((d.key for d in (device, *members)), is_on)
 
 
 class SelveAutomaticSwitch(SelveEntity, SwitchEntity):

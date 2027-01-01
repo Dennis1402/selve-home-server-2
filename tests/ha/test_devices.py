@@ -15,6 +15,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.selve_home_server import (
     async_remove_config_entry_device,
+    coordinator,
     entity,
 )
 from custom_components.selve_home_server.const import DOMAIN
@@ -471,7 +472,7 @@ def iveo_plugs(gateway: Gateway) -> None:
 async def test_group_of_iveo_plugs(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
-    """Group and members show the same, although nobody reports the state."""
+    """Group and members show the same, at first what the server reports."""
     iveo_plugs(gateway)
     await setup(options={"iveo_switches": ["iv_01", "iv_02"]})
     group = entity_id("switch", "group_iv_00000003")
@@ -480,7 +481,7 @@ async def test_group_of_iveo_plugs(
     def states() -> list[str]:
         return [state_of(hass, entity).state for entity in (group, *plugs)]
 
-    assert states() == ["unknown"] * 3
+    assert states() == ["on"] * 3
     await call(hass, "switch.turn_on", group)
     assert states() == ["on"] * 3
     await call(hass, "switch.turn_off", plugs[0])
@@ -497,7 +498,7 @@ async def test_group_of_iveo_plugs(
 async def test_iveo_plug_after_a_reload(
     hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
 ) -> None:
-    """The last state of an iveo plug stays, because the server does not know it."""
+    """The last state of an iveo plug stays."""
     iveo_plugs(gateway)
     # The group is added first, when the state of its members is still unknown
     gateway.devices = {"11": gateway.devices.pop("11"), **gateway.devices}
@@ -510,6 +511,101 @@ async def test_iveo_plug_after_a_reload(
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert [state_of(hass, entity).state for entity in entities] == ["on", "on", "off"]
+
+
+async def test_iveo_plug_takes_the_state_of_the_server(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """For iveo, "open" means on and "closed" means off. Anything else says nothing."""
+    iveo_plugs(gateway)
+    gateway.devices["09"]["state"] = "closed"
+    entry = await setup(options={"iveo_switches": ["iv_01", "iv_02"]})
+    group = entity_id("switch", "group_iv_00000003")
+    plugs = [entity_id("switch", "iv_01"), entity_id("switch", "iv_02")]
+
+    def states() -> list[str]:
+        return [state_of(hass, entity).state for entity in (group, *plugs)]
+
+    assert states() == ["on", "on", "off"]
+    # Switched with the SELVE app
+    gateway.devices["04"]["state"] = "closed"
+    await refresh(hass, entry)
+    assert states() == ["off"] * 3
+    gateway.devices["09"]["state"] = "open"
+    await refresh(hass, entry)
+    assert states() == ["on", "off", "on"]
+    gateway.devices["09"]["state"] = "?"
+    await refresh(hass, entry)
+    assert states() == ["on", "off", "on"]
+    assert gateway.commands == []
+
+
+async def test_iveo_plug_with_an_unknown_state(
+    hass: HomeAssistant, gateway: Gateway, setup: Setup, entity_id: Find
+) -> None:
+    """Nobody knows the state until the first command."""
+    gateway.devices["04"]["state"] = "?"
+    await setup(options={"iveo_switches": ["iv_01"]})
+    assert state_of(hass, entity_id("switch", "iv_01")).state == "unknown"
+
+
+async def test_iveo_plug_keeps_its_command_if_the_server_does_not_notice_it(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A state that the server has reported all along is no news."""
+    monkeypatch.setattr(coordinator, "REPORT_DELAY", 0.0)
+    entry = await setup(options={"iveo_switches": ["iv_01"]})
+    plug = entity_id("switch", "iv_01")
+    with patch.object(gateway, "_apply"):
+        await call(hass, "switch.turn_off", plug)
+    await refresh(hass, entry)
+    assert gateway.devices["04"]["state"] == "open"
+    assert state_of(hass, plug).state == "off"
+
+
+async def test_iveo_plug_ignores_a_late_state_after_a_command(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Right after a command, another state is more likely old than new."""
+    monkeypatch.setattr(coordinator, "REPORT_DELAY", 60.0)
+    entry = await setup(options={"iveo_switches": ["iv_01"]})
+    plug = entity_id("switch", "iv_01")
+    await call(hass, "switch.turn_on", plug)
+    gateway.devices["04"]["state"] = "closed"
+    await refresh(hass, entry)
+    assert state_of(hass, plug).state == "on"
+    monkeypatch.setattr(coordinator, "REPORT_DELAY", 0.0)
+    await refresh(hass, entry)
+    assert state_of(hass, plug).state == "off"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_iveo_plug_after_a_reload_with_another_state_in_the_server(
+    hass: HomeAssistant,
+    gateway: Gateway,
+    setup: Setup,
+    entity_id: Find,
+    changed: bool,
+) -> None:
+    """Only a change during the reload counts, not a state the server had before."""
+    gateway.devices["04"]["state"] = "open" if changed else "closed"
+    entry = await setup(options={"iveo_switches": ["iv_01"]})
+    plug = entity_id("switch", "iv_01")
+    with patch.object(gateway, "_apply"):
+        await call(hass, "switch.turn_on", plug)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    gateway.devices["04"]["state"] = "closed"
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert state_of(hass, plug).state == ("off" if changed else "on")
 
 
 async def change_options(

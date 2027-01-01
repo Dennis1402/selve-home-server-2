@@ -268,7 +268,13 @@ class Gateway:
         for key in members or [sid]:
             device = self.devices[key]
             if device["type"] == "IV":
-                state = {"moveUp": "open", "moveDown": "closed", "movetoP2": "?"}
+                state = {
+                    "moveUp": "open",
+                    "moveDown": "closed",
+                    "movetoP2": "?",
+                    "on": "open",
+                    "off": "closed",
+                }
                 device["state"] = state.get(command, device["state"])
                 continue
             states = device["states"]

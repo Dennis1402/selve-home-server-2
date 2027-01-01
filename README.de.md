@@ -53,6 +53,8 @@ Zu jedem commeo-Antrieb gibt es Meldungen für Funkverbindung, Hindernis und Üb
 
 Der Home Server verrät bei iveo nicht, was angeschlossen ist. Deshalb erscheint jedes iveo-Gerät zunächst als Antrieb. Öffne bei einem Zwischenstecker die Geräteseite und stelle unter **Konfiguration** den **Gerätetyp** auf „Zwischenstecker oder Schalter“. Die Integration lädt danach kurz neu.
 
+iveo-Zwischenstecker melden ihren Zustand nicht selbst. Angezeigt wird der letzte Zustand, den der Home Server kennt, oder der letzte Befehl aus Home Assistant. Wird anders geschaltet, ohne dass der Home Server es merkt, stimmt die Anzeige erst nach dem nächsten Schalten wieder.
+
 Auch Namen liefert der Home Server bei iveo nicht. Benenne die Geräte über den Stift auf der Geräteseite um.
 
 ## Antriebe ohne Positionsmeldung

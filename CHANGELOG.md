@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.5
+
+- iveo plugs now take over the last state that the Home Server knows: "open" means on, "closed" means off. So they show a state from the start, and a change in the Home Server appears with the next update. Before, they were unknown until you switched them in Home Assistant. It is still no feedback from the plug itself. Nothing changes for iveo covers.
+
 ## 1.8.4
 
 - If the Home Server sends an answer that is not valid JSON, the debug log now shows how it looks: its length, its beginning and the place that is wrong. Names, addresses, numbers and the password are replaced by "x" and "0". Nothing else changes.
