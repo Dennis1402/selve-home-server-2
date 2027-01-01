@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Coroutine, Iterator, Mapping
+from collections.abc import Coroutine, Iterable, Iterator, Mapping
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -400,8 +400,11 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._group_updates: dict[str, CALLBACK_TYPE] = {}
         # What each platform has added, by the key of the device
         self.added_devices: list[dict[str, AddedDevice]] = []
-        # What iveo switches were told last, because they report nothing
+        # The last known state of iveo switches, which report nothing themselves: what
+        # they were told last, or what the server has reported since then
         self.assumed_switches: dict[str, bool] = {}
+        self.reported_switches: dict[str, bool] = {}
+        self._switched_at: dict[str, float] = {}
 
     async def _async_setup(self) -> None:
         """Load what is needed once, before the first update."""
@@ -455,6 +458,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         await self._async_load_details(give_up)
         devices = self._keep_positions(self._apply_expectations(self._parse()))
         self._async_sync_group_names(devices)
+        self._follow_switches(devices)
         moving = any(device.run_state for device in devices.values())
         fast = BUSY_SCAN_INTERVAL if self.is_busy else FAST_SCAN_INTERVAL
         self.update_interval = (
@@ -623,6 +627,8 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             self._latest_attempts,
             self._timed_moves,
             self.assumed_switches,
+            self.reported_switches,
+            self._switched_at,
         ]
         known = {key for note in (*notes, self._estimators) for key in note}
         for key in known - current:
@@ -658,6 +664,59 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             ):
                 kept[key] = replace(device, position=old.position)
         return {**devices, **kept}
+
+    def _follow_switches(self, devices: dict[str, SelveDevice]) -> None:
+        """Take over what the server reports for iveo switches, if it is news.
+
+        The server may not notice every command. So a state that it has reported all
+        along does not replace a newer command.
+        """
+        now = monotonic()
+        is_changed = False
+        for key, device in devices.items():
+            if device.kind is not DeviceKind.SWITCH or device.reported_closed is None:
+                continue
+            is_on = not device.reported_closed
+            if is_on != self.assumed_switches.get(key):
+                if self.reported_switches.get(key) == is_on:
+                    continue
+                switched_at = self._switched_at.get(key)
+                if switched_at is not None and now - switched_at < REPORT_DELAY:
+                    # More likely from before the command. If not, it counts later.
+                    continue
+                self.assumed_switches[key] = is_on
+                is_changed = True
+            self.reported_switches[key] = is_on
+        if is_changed:
+            # An update with the same data as the one before tells nobody
+            self.async_update_listeners()
+
+    @callback
+    def async_note_switched(self, keys: Iterable[str], is_on: bool) -> None:
+        """Note what iveo switches were told."""
+        now = monotonic()
+        for key in keys:
+            self.assumed_switches[key] = is_on
+            self._switched_at[key] = now
+        self.async_update_listeners()
+
+    @callback
+    def async_restore_switch(
+        self, key: str, is_on: bool, reported_on: bool | None
+    ) -> None:
+        """Restore the last state of an iveo switch from the previous run.
+
+        If the server reports something else than in the previous run, that is newer.
+        """
+        if key in self._switched_at:
+            return
+        if key in self.assumed_switches and (
+            self.reported_switches.get(key) != reported_on
+        ):
+            return
+        self.assumed_switches[key] = is_on
+        # A group that was added earlier shows it as well
+        self.async_update_listeners()
 
     def _slow_down(self) -> None:
         """Ask less often with every failure, so a restarting server gets a rest."""

@@ -53,6 +53,8 @@ Every commeo motor has messages for radio connection, obstacle and overload, but
 
 The Home Server does not tell what an iveo device is, so each one appears as a motor at first. For a plug, open the device page and set **Device type** under **Configuration** to "Plug or switch". The integration then reloads.
 
+iveo plugs do not report their state themselves. What you see is the last state that the Home Server knows, or the last command from Home Assistant. If a plug is switched in a way that the Home Server does not notice, the state is right again after the next command.
+
 The server does not provide names of iveo devices either. Rename them with the pencil on the device page.
 
 ## Covers without position
