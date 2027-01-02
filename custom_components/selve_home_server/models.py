@@ -100,6 +100,8 @@ NO_FLAGS = DeviceFlags(0)
 
 # Limits for texts of the server, which end up in names, messages and the log
 MAX_TEXT = 100
+# What a commeo motor reports, as far as it is known
+MOTOR_VALUES = ("position", "run_state", "current", "target", "flags", "timeout")
 # No value of the API gets near this
 MAX_NUMBER = 1e15
 # Last second of the year 9999, the end of what datetime can represent
@@ -317,6 +319,19 @@ def device_key(raw: Mapping[str, Any]) -> str | None:
     if kind in SelveSystem:
         return f"{kind.lower()}_{address}"
     return None
+
+
+def describe_motor(entries: list[Any], key: str) -> str:
+    """Return the values of a commeo motor as the server sent them, for the log."""
+    for raw in entries:
+        if isinstance(raw, Mapping) and device_key(raw) == key:
+            states = raw.get("states") or raw.get("state")
+            if isinstance(states, Mapping):
+                return " ".join(
+                    f"{name}={clean_text(states.get(name, '?'), 10)}"
+                    for name in MOTOR_VALUES
+                )
+    return "?"
 
 
 def needs_details(raw: Mapping[str, Any]) -> bool:
