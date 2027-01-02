@@ -426,3 +426,40 @@ async def test_command_that_never_left_is_not_repeated(
     ):
         await call(hass, "cover.close_cover", cover)
     assert attempts == 1
+
+
+COORDINATOR = "custom_components.selve_home_server.coordinator"
+
+
+async def test_jump_without_a_movement_is_logged(
+    gateway: Gateway, setup: Setup, hass: HomeAssistant, caplog: Any
+) -> None:
+    """The log shows what the server sent before and after it (issue 4)."""
+    gateway.new_format = True
+    entry = await setup()
+    caplog.set_level(logging.DEBUG, COORDINATOR)
+    await refresh(hass, entry)
+    assert "without a reported movement" not in caplog.text
+    gateway.devices["03"]["states"].update(position="0", flags="0001")
+    await refresh(hass, entry)
+    await refresh(hass, entry)
+    lines = [r.message for r in caplog.records if "reported movement" in r.message]
+    assert lines == [
+        "The position of device '03' (groups 10) changed without a reported movement, "
+        "from position=100 run_state=0 current=0 target=0 flags=0000 timeout=0 "
+        "to position=0 run_state=0 current=100 target=100 flags=0001 timeout=0"
+    ]
+
+
+async def test_reported_movement_is_no_jump(
+    gateway: Gateway, setup: Setup, hass: HomeAssistant, caplog: Any
+) -> None:
+    """A cover that was seen moving has a reason for its new position."""
+    entry = await setup()
+    caplog.set_level(logging.DEBUG, COORDINATOR)
+    states = gateway.devices["03"]["states"]
+    states.update(position="60", run_state="1")
+    await refresh(hass, entry)
+    states.update(position="0", run_state="0")
+    await refresh(hass, entry)
+    assert "without a reported movement" not in caplog.text

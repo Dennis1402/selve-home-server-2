@@ -82,6 +82,7 @@ from .models import (
     RunState,
     SelveDevice,
     SelveSystem,
+    describe_motor,
     device_key,
     needs_details,
     parse_states,
@@ -425,6 +426,7 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             await self._async_let_stops_pass(give_up)
             info = await self._async_get_info()
             await self._async_let_stops_pass(give_up)
+            old_states = self.raw_states
             self.raw_states = await self._async_get_states()
         except SelveAuthError as err:
             raise ConfigEntryAuthFailed(
@@ -456,7 +458,9 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
         self._gap_started = None
         self._prune()
         await self._async_load_details(give_up)
-        devices = self._keep_positions(self._apply_expectations(self._parse()))
+        parsed = self._parse()
+        self._log_jumps(old_states, parsed)
+        devices = self._keep_positions(self._apply_expectations(parsed))
         self._async_sync_group_names(devices)
         self._follow_switches(devices)
         moving = any(device.run_state for device in devices.values())
@@ -601,6 +605,35 @@ class SelveCoordinator(DataUpdateCoordinator[SelveData]):
             if (device := changed.get(expectation.key)) is not None:
                 changed[expectation.key] = _with_expected(device, expectation.values)
         return changed
+
+    def _log_jumps(
+        self, old_states: list[Any], devices: dict[str, SelveDevice]
+    ) -> None:
+        """Show what the server sent if a position changes without a movement.
+
+        Firmware 1.14.1 sometimes reports closed covers as open for a while (issue 4).
+        A hand-held transmitter can cause the same between two updates.
+        """
+        if not _LOGGER.isEnabledFor(logging.DEBUG):
+            return
+        for key, device in devices.items():
+            old = self._reported.get(key)
+            if (
+                old is None
+                or None in (old.position, device.position)
+                or old.position == device.position
+                or old.run_state
+                or device.run_state
+            ):
+                continue
+            _LOGGER.debug(
+                "The position of device '%s' (groups %s) changed without a reported "
+                "movement, from %s to %s",
+                device.sid,
+                " ".join(sorted(device.group_sids)) or "-",
+                describe_motor(old_states, key),
+                describe_motor(self.raw_states, key),
+            )
 
     def _prune(self) -> None:
         """Forget what was only noted for devices that the server no longer has.

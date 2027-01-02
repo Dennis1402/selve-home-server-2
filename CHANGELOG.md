@@ -2,6 +2,10 @@
 
 The [releases](https://github.com/Dennis1402/selve-home-server-2/releases) list all older versions.
 
+## 1.8.6
+
+- If the Home Server reports a new position for a commeo cover that was not reported as moving, the debug log now shows the values before and after, without the radio address. This helps to find out why some covers are shown as open for a while although they are closed. Nothing else changes.
+
 ## 1.8.5
 
 - iveo plugs now take over the last state that the Home Server knows: "open" means on, "closed" means off. So they show a state from the start, and a change in the Home Server appears with the next update. Before, they were unknown until you switched them in Home Assistant. It is still no feedback from the plug itself. Nothing changes for iveo covers.
